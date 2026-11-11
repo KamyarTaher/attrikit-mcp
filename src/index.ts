@@ -562,7 +562,7 @@ export const TOOL_NAMES = [
   "lookup_customer_attribution",
 ] as const;
 
-export const SERVER_VERSION = "2.0.1";
+export const SERVER_VERSION = "2.1.0";
 
 const periodSchema = z
   .enum(["7d", "30d", "90d", "all"])
@@ -597,6 +597,8 @@ const ownersSchema = z.record(
 // on update), and a default here would put the field into every request body.
 const deliveryScopeSchema = z.enum(["all", "attributed"]).optional()
   .describe("Which events a Meta or TikTok integration sends. all (the API's default): the events of every install with measurement consent, organic ones included. attributed: send only events of installs AttriKit attributes to this connection's network (click ID, link token, or a Matched install at or above the delivery floor); others are suppressed with attributed_only_suppressed. Meta and TikTok only: a Google integration refuses attributed.");
+const deliveryScopeOverridesSchema = z.record(z.string().regex(/^[A-Z]{2}$/), z.enum(["all", "attributed"])).optional()
+  .describe("Per-country override of delivery_scope for a Meta or TikTok integration: an upper-case ISO 3166-1 alpha-2 country code to all or attributed, for example {\"MX\": \"all\"} to send every install made in Mexico while delivery_scope stays attributed elsewhere. The country is the install's own, taken from the request IP at its first open; an install whose country has no entry, or has none, takes delivery_scope. On update the object replaces the whole map and {} clears it. At most 50 countries. A Google integration refuses attributed entries.");
 const renewalEventSchema = z.enum(["purchase", "custom"]).optional()
   .describe("How a renewal reaches Meta website and TikTok web events. purchase (the API's default): as Purchase with its price and currency. custom: as the custom event subscription_renewed with its price and currency, so Purchase counts one-time purchases only. App events are unchanged. A Google integration refuses custom.");
 // The list endpoints return a next_cursor the agent can SEE, while three of these tools had no way
@@ -683,7 +685,7 @@ const spendRowSchema = z.object({
   metricDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
     .describe("Accepted camelCase alias for metric_date."),
   clicks: z.number().int().nonnegative().optional()
-    .describe("Clicks the network reported for this row. The API stores 0 when omitted."),
+    .describe("All clicks the network reported for this row (Meta's \"Clicks (all)\", not \"Link clicks\"). The API stores 0 when omitted."),
   impressions: z.number().int().nonnegative().optional()
     .describe("Impressions the network reported for this row. The API stores 0 when omitted."),
   spend_minor_units: z.number().int().nonnegative().optional()
@@ -1053,7 +1055,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "List creative-level ad performance",
-      description: "Return ad and ad-set performance, evidence tiers, ROAS, CPA, CPC and modeled remainders.",
+      description: "Return ad and ad-set performance, evidence tiers, ROAS, CPA, CPC and modeled remainders. clicks is ALL clicks the network reported (Meta's \"Clicks (all)\", not \"Link clicks\"), and cpc_minor_units divides spend by it. Each ad also carries placements: its device-matched installs by Meta {{placement}} and {{site_source_name}}.",
       inputSchema: {
         app_id: appIdSchema,
         period: periodSchema,
@@ -1462,15 +1464,17 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
         enable: z.boolean().optional()
           .describe("true starts delivery at once, which needs all eight families in owners. false (the default) saves a draft that sends nothing."),
         delivery_scope: deliveryScopeSchema,
+        delivery_scope_overrides: deliveryScopeOverridesSchema,
         renewal_event: renewalEventSchema,
         idempotency_key: idempotencyKeySchema,
       },
     },
-    async ({ network, account_ref, credential, owners, enable, delivery_scope, renewal_event, idempotency_key }) => {
+    async ({ network, account_ref, credential, owners, enable, delivery_scope, delivery_scope_overrides, renewal_event, idempotency_key }) => {
       const body: JsonRequestBody = { network, account_ref, credential, owners, enable: enable ?? false };
       // Sent only when supplied, so a create without them is byte for byte what 1.3.0 sent and keeps
       // the API's idempotency fingerprint for the same body.
       if (delivery_scope !== undefined) body.delivery_scope = delivery_scope;
+      if (delivery_scope_overrides !== undefined) body.delivery_scope_overrides = delivery_scope_overrides;
       if (renewal_event !== undefined) body.renewal_event = renewal_event;
       return toToolResult(await call("/api/v1/integrations", {
         method: "POST",
@@ -1485,23 +1489,25 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Update an ad-network integration",
-      description: "Rotate credentials or enable/disable an integration. set_delivery_options changes delivery_scope, renewal_event or both on a Meta or TikTok integration, in any status, without touching its credential or status; give at least one of the two.",
+      description: "Rotate credentials or enable/disable an integration. set_delivery_options changes delivery_scope, delivery_scope_overrides, renewal_event or any of them on a Meta or TikTok integration, in any status, without touching its credential or status; give at least one.",
       inputSchema: {
         connection_id: z.string().describe("The integration id, as returned by list_integrations."),
         action: z.enum(["rotate", "disable", "enable", "set_delivery_options"])
-          .describe("rotate replaces the credential (send credential). disable stops delivery. enable starts it, once every one of the eight event families has a sender. set_delivery_options changes delivery_scope, renewal_event or both."),
+          .describe("rotate replaces the credential (send credential). disable stops delivery. enable starts it, once every one of the eight event families has a sender. set_delivery_options changes delivery_scope, delivery_scope_overrides, renewal_event or any of them."),
         credential: z.string().optional()
           .describe("The new credential for rotate, in create_integration's format: a JSON object written as a string. Stored encrypted and never returned."),
         owners: ownersSchema.optional()
           .describe("Read by enable: the sender (attrkit, revenuecat or customer) of some or all event families, merged over the saved ones. Every family must end up with a sender, or the API rejects the call."),
         delivery_scope: deliveryScopeSchema,
+        delivery_scope_overrides: deliveryScopeOverridesSchema,
         renewal_event: renewalEventSchema,
         idempotency_key: idempotencyKeySchema,
       },
     },
-    async ({ connection_id, action, credential, owners, delivery_scope, renewal_event, idempotency_key }) => {
+    async ({ connection_id, action, credential, owners, delivery_scope, delivery_scope_overrides, renewal_event, idempotency_key }) => {
       const body: JsonRequestBody = { action };
       if (delivery_scope !== undefined) body.delivery_scope = delivery_scope;
+      if (delivery_scope_overrides !== undefined) body.delivery_scope_overrides = delivery_scope_overrides;
       if (renewal_event !== undefined) body.renewal_event = renewal_event;
       // Presence, not truthiness: `credential` is `z.string().optional()`, so an empty string is a
       // value the caller supplied and the schema accepted. Dropping it turned an attributable
@@ -1634,7 +1640,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "Export events and installs",
-      description: "Export one app's events and installs for an inclusive date range. By default (version 1) the answer is the seven-column CSV, event rows capped at the 100,000 most recent INSIDE the range; narrow the range until it is safely below that cap when a complete snapshot is required. Pass version 2 for the wide record export (campaign, ad, evidence and revenue columns), oldest first, as csv or ndjson and paged: each page holds up to `limit` records (10,000 by default), and when another page follows the result carries next_cursor, which you send back as `cursor` with the same app_id, from and to. No next_cursor means the last page.",
+      description: "Export one app's events and installs for an inclusive date range. By default (version 1) the answer is the seven-column CSV, event rows capped at the 100,000 most recent INSIDE the range; narrow the range until it is safely below that cap when a complete snapshot is required. Pass version 2 for the wide record export (campaign, ad, evidence and revenue columns, plus unmatched_reason, the best candidate's match_* score, posterior, z_null, runner-up odds and evidence groups, and link_placement / link_site_source_name), oldest first, as csv or ndjson and paged: each page holds up to `limit` records (10,000 by default), and when another page follows the result carries next_cursor, which you send back as `cursor` with the same app_id, from and to. No next_cursor means the last page.",
       inputSchema: {
         app_id: requiredAppIdSchema,
         from: z.string().describe("ISO date or timestamp"),

@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.0 (2026-11-11)
+
+### Added
+
+- `create_integration` and `update_integration` accept `delivery_scope_overrides`, an object of
+  upper-case country code to `all` or `attributed`, so one country can send every install while the
+  integration's `delivery_scope` stays `attributed` elsewhere (or the reverse).
+  `set_delivery_options` replaces the whole map and `{}` clears it. The country is the install's
+  own, taken from the request IP at first open. A call that leaves it out sends exactly what 2.0.1
+  sent.
+
+### Changed
+
+- Tool descriptions only, no input or output changed. `list_ads` says `clicks` is all clicks the
+  network reported (Meta's "Clicks (all)", not "Link clicks") and mentions the new per-ad
+  `placements` field. `export_events` version 2 describes the new columns (`unmatched_reason`,
+  `match_*`, `link_placement`, `link_site_source_name`) appended after `properties`.
+  `import_spend` says the same about `clicks`.
+
 ## 2.0.1 (2026-11-02)
 
 ### Fixed

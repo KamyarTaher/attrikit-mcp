@@ -486,7 +486,7 @@ describe("createServer", () => {
     }
   });
 
-  // An external validator found 60 arguments of the published 2.0.0 schemas with no description,
+  // An external validator found 72 arguments of the published 2.0.0 schemas with no description,
   // so an agent had only a name and a type to go on. Read from the listed schemas, as a client sees
   // them, so a nested object, an array's items and a nullable union are all walked.
   it("describes every argument of every tool, nested ones included", async () => {
@@ -1992,6 +1992,28 @@ describe("delivery options on create_integration and update_integration", () => 
       { action: "set_delivery_options", delivery_scope: "all", renewal_event: "purchase" });
   });
 
+  // delivery_scope_overrides: country code to scope. Mutant: drop the body assignment in either tool.
+  it("sends a per-country map on create and on set_delivery_options, and {} to clear it", async () => {
+    const created = await invokeTool(ok(), "create_integration", { ...createArgs, delivery_scope: "attributed", delivery_scope_overrides: { MX: "all" } });
+    expect(JSON.parse(String(created.init?.body))).toEqual({ ...createArgs, enable: false, delivery_scope: "attributed", delivery_scope_overrides: { MX: "all" } });
+    const set = await invokeTool(ok(), "update_integration", { connection_id: "c-1", action: "set_delivery_options", delivery_scope_overrides: { MX: "all", US: "attributed" } });
+    expect(JSON.parse(String(set.init?.body))).toEqual({ action: "set_delivery_options", delivery_scope_overrides: { MX: "all", US: "attributed" } });
+    const cleared = await invokeTool(ok(), "update_integration", { connection_id: "c-1", action: "set_delivery_options", delivery_scope_overrides: {} });
+    expect(JSON.parse(String(cleared.init?.body))).toEqual({ action: "set_delivery_options", delivery_scope_overrides: {} });
+    const plain = await invokeTool(ok(), "create_integration", createArgs);
+    expect(JSON.parse(String(plain.init?.body))).not.toHaveProperty("delivery_scope_overrides");
+  });
+
+  it.each([
+    ["create_integration", { ...createArgs, delivery_scope_overrides: { mx: "all" } }],
+    ["create_integration", { ...createArgs, delivery_scope_overrides: { MX: "some" } }],
+    ["update_integration", { connection_id: "c-1", action: "set_delivery_options", delivery_scope_overrides: { MEX: "all" } }],
+  ])("%s refuses a country map the API does not accept, before any request", async (name, args) => {
+    const fetchImpl = ok();
+    expect(ToolText.parse((await invokeTool(fetchImpl, name, args)).result).isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["create_integration", { ...createArgs, delivery_scope: "attributed_only" }],
     ["create_integration", { ...createArgs, renewal_event: "subscribe" }],
@@ -2144,5 +2166,30 @@ describe("the Node.js requirement the public copy states", () => {
       const stated = [...text.matchAll(/Node\.js (\d+)/g)].map((match) => match[1]);
       expect(new Set(stated), path).toEqual(new Set([major]));
     }
+  });
+});
+
+// The Docker MCP Catalog builds packages/mcp/Dockerfile from the public mirror, and the image
+// installs a release from npm by version. Nothing builds it here, so a version bump that leaves
+// it behind ships the previous release under the new one's catalog entry with every gate green.
+describe("the Dockerfile the Docker MCP Catalog builds", () => {
+  it("installs the release and the Node major package.json declares", () => {
+    const manifest = z
+      .object({ version: z.string(), engines: z.object({ node: z.string() }) })
+      .parse(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")));
+    const major = /^>=(\d+)$/.exec(manifest.engines.node)?.[1];
+    expect(major, manifest.engines.node).toBeDefined();
+    const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+    // Every line but blanks and comments, untrimmed: Docker reads instructions in any case and
+    // indentation, so a filter on the expected shape would let `user root` through unseen.
+    const instructions = dockerfile
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
+    expect(instructions).toEqual([
+      `FROM node:${major}-slim`,
+      `RUN npm install --global --ignore-scripts @attrkit/mcp@${manifest.version} && npm cache clean --force`,
+      "USER node",
+      'ENTRYPOINT ["attrkit-mcp"]',
+    ]);
   });
 });

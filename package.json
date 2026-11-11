@@ -1,6 +1,6 @@
 {
   "name": "@attrkit/mcp",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "MCP server for AttriKit web-to-app attribution: manage iOS and Android apps, campaign links, ad spend and scale, cut or hold decisions from your agent",
   "mcpName": "io.attrikit/mcp",
   "keywords": [
@@ -61,7 +61,7 @@
     "@attrkit/shared": "workspace:*",
     "@types/node": "22.20.5",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "5.1.0"
   },
   "publishConfig": {
     "access": "public"

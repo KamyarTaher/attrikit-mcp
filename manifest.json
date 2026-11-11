@@ -1,0 +1,58 @@
+{
+  "manifest_version": "0.3",
+  "name": "attrikit",
+  "display_name": "AttriKit",
+  "version": "2.1.0",
+  "description": "Run AttriKit web-to-app attribution from an agent: apps, campaign links, spend, decisions, exports",
+  "long_description": "AttriKit is web-to-app attribution for iOS and Android apps that buy ads. Its MCP server exposes 39 tools over the public Management API: create apps and campaign links, import or pull ad spend, read each campaign's scale, cut or hold call with its confidence, manage Meta, TikTok and RevenueCat connections, set the usage cap, and export installs and events. A management key can be read-only or scoped to one app, so an agent only reaches what you allow.",
+  "author": {
+    "name": "Clashware Sàrl",
+    "email": "contact@clashware.com",
+    "url": "https://attrikit.io"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KamyarTaher/attrikit-mcp.git"
+  },
+  "homepage": "https://attrikit.io",
+  "documentation": "https://attrikit.io/en/docs/mcp",
+  "support": "https://github.com/KamyarTaher/attrikit-mcp/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/cli.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/cli.js"],
+      "env": {
+        "ATTRKIT_API_KEY": "${user_config.api_key}",
+        "ATTRKIT_API_URL": "${user_config.api_url}"
+      }
+    }
+  },
+  "user_config": {
+    "api_key": {
+      "type": "string",
+      "title": "AttriKit management key",
+      "description": "AttriKit management key (sk_...), created in Dashboard > Settings > API keys & MCP.",
+      "sensitive": true,
+      "required": true
+    },
+    "api_url": {
+      "type": "string",
+      "title": "AttriKit API URL",
+      "description": "AttriKit API base URL.",
+      "default": "https://attrikit.io",
+      "required": false
+    }
+  },
+  "keywords": ["attribution", "mobile-attribution", "web-to-app", "ios", "android", "meta-ads", "tiktok-ads", "revenuecat", "marketing-analytics"],
+  "license": "MIT",
+  "privacy_policies": ["https://attrikit.io/en/privacy"],
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=22.0.0"
+    }
+  }
+}

@@ -43,6 +43,13 @@ sent as the custom event `subscription_renewed`, with its value). Set them on
 `set_delivery_options`, which leaves the credential and status as they are. A
 Google integration refuses `attributed` and `custom`.
 
+`delivery_scope_overrides` sets the scope per country: an object of upper-case
+country code to `all` or `attributed`, for example `{"MX": "all"}` to send every
+install made in Mexico while `delivery_scope` stays `attributed` elsewhere. The
+country is the install's own, taken from the request IP at its first open; an
+install whose country has no entry, or has none, takes `delivery_scope`. On
+`set_delivery_options` the object replaces the whole map, and `{}` clears it.
+
 ## Before you connect
 
 Install Node.js 22 or newer. The `npx -y @attrkit/mcp` command downloads and
