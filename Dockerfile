@@ -6,6 +6,6 @@
 # file; a test in src/index.test.ts keeps them equal. The server speaks MCP over stdio and reads
 # ATTRKIT_API_KEY (required) and ATTRKIT_API_URL (optional) from the environment.
 FROM node:22-slim
-RUN npm install --global --ignore-scripts @attrkit/mcp@2.1.0 && npm cache clean --force
+RUN npm install --global --ignore-scripts @attrkit/mcp@2.3.0 && npm cache clean --force
 USER node
 ENTRYPOINT ["attrkit-mcp"]
