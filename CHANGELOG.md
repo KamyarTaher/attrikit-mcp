@@ -1,5 +1,70 @@
 # Changelog
 
+## 2.3.0
+
+### Minor Changes
+
+- Adds `get_apple_notifications`, `get_traffic_integrity` and `get_meta_dataset_quality` (43 tools total, full Management API parity), makes `store_url` optional on `create_app` for pre-launch apps, updates migration instructions for `Observe only`, and enforces strict unknown-argument rejection on all 20 mutating tools (behaviour change: unexpected top-level keys on write tools now return an MCP `-32602` validation error instead of being silently stripped).
+- f9498d7: `create_integration` and `update_integration` accept `outbound_mode` (`"live"` or `"observe_only"`) so ad-network destinations can keep pulling spend while suppressing outbound conversion sends during a parallel migration.
+- f4f24c9: `create_campaign_link` accepts `owned` for links shared through email, SMS, QR codes, creators, referrals, and websites.
+
+### Patch Changes
+
+- 9f24889: `pull_network_spend` now says in its description that Meta and TikTok spend currency is auto-detected from the network
+  (Meta `account_currency`; TikTok report rows, else the advertiser's billing currency) and that a currency set on the
+  connection is only the fallback. The Android start rule and Kotlin snippet of `get_sdk_integration_guide` now say which
+  refusal to pass at `AttriKit.start`: `ConsentState.DENIED` for a user who declined at the first prompt,
+  `ConsentState.REVOKED` for a user who withdrew measurement they had granted (it also rotates the install epoch).
+  Descriptions only: no tool, input, scope or request changed.
+
+## 2.2.0
+
+### Minor Changes
+
+- bc79267: The server now describes itself to clients and directories. It returns a title, description, website, icons and short
+  `instructions` (what AttriKit is, the first-setup order of tool calls, the main limits) at initialize. Every tool
+  description now also says when to use the tool, when not to, and carries one example argument object, and every tool
+  declares an `outputSchema` for the `structuredContent` it already returned. Failures name the rejected fields the API
+  reports, point an unknown id (`404 not_found`) to the list tool that returns it, a scope or app refusal to `whoami`, and a missing or rejected key to the
+  page where a key is created. Annotations are corrected to match what the calls do: `update_app`, `update_link_status`,
+  `import_spend`, `pull_network_spend` and `update_integration` now declare `destructiveHint: true` (they overwrite
+  existing state), and `set_usage_cap`, `update_app`, `update_link_status`, `import_spend` and `configure_revenuecat`
+  declare `idempotentHint: true`. The `export_events` `from` and `to` arguments say what they accept. No tool, input,
+  scope or request changed; a failure's text changed as described (a body excerpt is no longer appended when the API names the rejected fields), and
+  a successful result that does not match the declared `outputSchema` is now reported by the SDK as an error.
+- 8bccd66: New tool `get_sdk_integration_guide` (read-only, no API call, `platform: "ios" | "android"` required, 40 tools now). It returns the rules for wiring
+  the AttriKit iOS and Android SDKs so AttriKit has the most signal to send to ad networks, each with its reason and where it comes
+  from: start at launch with `.trackingGranted` when ATT is already authorized and `.measurementGranted` otherwise
+  (`.revoked` for a user who refused AttriKit measurement in the app), then
+  ask ATT after onboarding and call `setConsent(.trackingGranted)` only on `.trackingGranted` (any other answer, `.unknown`
+  included, changes nothing), report `trial_started`, `subscription_started` and `purchase` with `value`, `currency`,
+  `currency_code` and `product_id`, never a renewal and never device-computed `price_minor_units`, the StoreKit and Play Billing filters (production environment, purchased
+  ownership, no revocation, a ledger keyed by transaction id and, for trial and subscription starts, by `originalID`,
+  consumables from the purchase result and `Transaction.updates`), `paywall_viewed`, `create_integration` owners, optional per-app `app_ids` scoping and
+  `delivery_scope: all`, Google's EU consent through IAB TCF or `setGoogleConsent`, and silencing the SDK under UI
+  tests. `get_publishable_key` is followed by it in the initialize instructions, and `pull_network_spend` notes the 30-minute intraday spend refresh and Meta/TikTok spend currency auto-detection. Nothing AttriKit sends to a network
+  changed.
+- 8796f46: Tool descriptions, initialize instructions and the listed input schema of `owners`, which now names the eight event
+  families; every input 2.1.0 accepted is still accepted and forwarded the same way, and no output changed. The setup order now runs
+  `configure_revenuecat` before `create_integration`, asks for `enable: true` and every owner family, and ends with a fresh
+  event and `list_event_deliveries`, with a Meta `testEventCode` for a test build that is removed once a delivery is sent.
+  `create_integration` lists the credential keys each network reads and names the eight owner families. `send_server_event`
+  asks for `currency_code` beside `currency`, the only key Google reads. `export_events` says that a CSV answer's
+  `structuredContent.value` is the CSV text itself. `create_campaign_link` takes a Google Play URL and says what
+  `serve_landing: false` loses. `list_campaigns` and `get_campaign_decision` state their default windows (30d, all).
+  Nothing AttriKit sends to a network changed.
+
+### Patch Changes
+
+- f3bdd88: The `delivery_scope` argument of `create_integration` and `update_integration`, and the README, now say
+  what each scope does with a Matched install below the delivery floor: `all` sends it as an unattributed
+  one, without the ad or click it was matched to (the API does so since 2026-11-13), and `attributed`
+  suppresses it with `device_match_confidence_suppressed`. Both also say that a Matched install at or above
+  the floor that is tied to another network's click is suppressed with `device_match_network_suppressed`
+  under either scope, and that an app whose `device_matching_mode` is `strict` sends no Matched install at
+  all (`device_match_strict_suppressed`). The argument also says that an install whose country has an entry
+  in `delivery_scope_overrides` takes that scope. Descriptions only: no tool, input or output changed.
+
 ## 2.1.0 (2026-11-11)
 
 ### Added

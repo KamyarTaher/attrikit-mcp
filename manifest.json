@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "attrikit",
   "display_name": "AttriKit",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "description": "Run AttriKit web-to-app attribution from an agent: apps, campaign links, spend, decisions, exports",
-  "long_description": "AttriKit is web-to-app attribution for iOS and Android apps that buy ads. Its MCP server exposes 39 tools over the public Management API: create apps and campaign links, import or pull ad spend, read each campaign's scale, cut or hold call with its confidence, manage Meta, TikTok and RevenueCat connections, set the usage cap, and export installs and events. A management key can be read-only or scoped to one app, so an agent only reaches what you allow.",
+  "long_description": "AttriKit is web-to-app attribution for iOS and Android apps that buy ads. Its MCP server exposes 43 tools, 42 of them over the public Management API and one that returns the iOS or Android SDK integration guide as fixed text: create apps and campaign links, import or pull ad spend, read each campaign's scale, cut or hold call with its confidence, manage Meta, TikTok, Google and RevenueCat connections, set the usage cap, and export installs and events. A management key can be read-only or scoped to one app, so an agent only reaches what you allow.",
   "author": {
     "name": "Clashware Sàrl",
     "email": "contact@clashware.com",
