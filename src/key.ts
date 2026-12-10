@@ -13,9 +13,9 @@ export const KEYCHAIN_SERVICE = "attrkit-mcp";
 const SECURITY_BIN = "/usr/bin/security";
 
 export const KEY_REQUIRED_MESSAGE =
-  "ATTRKIT_API_KEY is required (create one in AttriKit → Settings → API keys). On macOS, run `npx -y @attrkit/mcp login` to store it in the Keychain.";
+  "ATTRKIT_API_KEY is required (create one in AttriKit → Settings → API keys & MCP: https://attrikit.io/en/dashboard/settings/api-keys). On macOS, run `npx -y @attrkit/mcp login` to store it in the Keychain.";
 export const KEY_REQUIRED_MESSAGE_OTHER_PLATFORM =
-  "ATTRKIT_API_KEY is required (create one in AttriKit → Settings → API keys). Set it in the environment or in your MCP client's secret store.";
+  "ATTRKIT_API_KEY is required (create one in AttriKit → Settings → API keys & MCP: https://attrikit.io/en/dashboard/settings/api-keys). Set it in the environment or in your MCP client's secret store.";
 
 interface SecurityResult {
   code: number;

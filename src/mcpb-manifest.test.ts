@@ -52,6 +52,10 @@ describe("the MCP Bundle manifest", () => {
 
   it("states the tool count the server lists, and leaves the tool list to the build", () => {
     expect(manifest.long_description).toContain(`exposes ${TOOL_NAMES.length} tools`);
+    // get_sdk_integration_guide returns fixed text and calls no API, so not every tool goes over it.
+    expect(manifest.long_description).toContain(`${TOOL_NAMES.length - 1} of them over the public Management API`);
+    // Every network create_integration connects is named among the connections it manages.
+    expect(manifest.long_description).toContain("manage Meta, TikTok, Google and RevenueCat connections");
     expect(manifest).not.toHaveProperty("tools");
   });
 

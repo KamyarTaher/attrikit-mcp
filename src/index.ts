@@ -1,13 +1,17 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID } from "node:crypto";
 import { z, type RefinementCtx } from "zod";
-import { revenueCatProviderAppIdSchema } from "@attrkit/shared";
+import { revenueCatProviderAppIdSchema } from "./revenuecat-provider-app-id";
+import { SDK_INTEGRATION_PLATFORMS, sdkIntegrationGuide } from "./sdk-integration-guide";
+import { guidedDescription, RESULT_SCHEMA, TOOL_GUIDE } from "./tool-guide";
 
 /**
  * @attrkit/mcp — a thin stdio MCP server that exposes AttriKit's public
  * management API (/api/v1) as agent tools. It holds NO database access and no
  * tenant logic: every tool is one authenticated HTTPS call to the REST API, and
  * the tenant scope is resolved server-side from the secret key. Keep it thin.
+ * The one exception is get_sdk_integration_guide, which returns fixed text and calls nothing.
  */
 
 export interface McpConfig {
@@ -36,10 +40,12 @@ function validatedApiBaseUrl(value: string): URL {
 }
 
 /** Read + validate the runtime config. Throws (caller exits 1) if the key is absent. */
+const API_KEYS_PAGE = "https://attrikit.io/en/dashboard/settings/api-keys";
+
 export function readConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
   const apiKey = env.ATTRKIT_API_KEY;
   if (!apiKey) {
-    throw new Error("ATTRKIT_API_KEY is required (create one in AttriKit → Settings → API keys). On macOS, run `npx -y @attrkit/mcp login` to store it in the Keychain.");
+    throw new Error(`ATTRKIT_API_KEY is required (create one in AttriKit → Settings → API keys & MCP: ${API_KEYS_PAGE}). On macOS, run \`npx -y @attrkit/mcp login\` to store it in the Keychain.`);
   }
   // A client config that writes the variable with an empty value means "not set", not a URL to parse.
   const configuredUrl = env.ATTRKIT_API_URL?.trim() ? env.ATTRKIT_API_URL : undefined;
@@ -376,6 +382,34 @@ function ndjsonToolResult(result: ApiResult): ToolContent {
   return withNextCursor({ content: [{ type: "text", text: body }], structuredContent: { value: body } }, result.nextCursor);
 }
 
+/** ` Rejected fields: name: reason; ...`, bounded and redacted, or "" when the error carries none. */
+function rejectedFieldsText(fields: JsonCandidate): string {
+  const pairs: [string, JsonCandidate][] = Array.isArray(fields) ? fields.filter(isString).map((field) => [field, undefined]) : Object.entries(isJsonObject(fields) ? fields : {});
+  const entries = pairs.slice(0, 10).map(([field, reasons]) => {
+    const reason = Array.isArray(reasons) ? reasons.filter(isString).join(", ") : isString(reasons) ? reasons : "";
+    return reason === "" ? field : `${field}: ${reason}`;
+  });
+  return entries.length === 0 ? "" : ` Rejected fields: ${redact(entries.join("; ")).slice(0, 400)}.`;
+}
+
+/**
+ * The next step for the failures a model meets most. 401 is one code for an absent header, a wrong
+ * key, a revoked key and an expired one, so it names the variable to check and where a key is made.
+ */
+function errorHint(status: number, code: string): string {
+  if (status === 401) {
+    return ` Check ATTRKIT_API_KEY: this is the same error for a missing, wrong, revoked or expired key. Create a key in Dashboard > Settings > API keys & MCP (${API_KEYS_PAGE}).`;
+  }
+  // The API answers an id it does not know, or one in another workspace, with 404 not_found whatever
+  // the resource. A mistyped ATTRKIT_API_URL is a 404 with no envelope (http_404) and gets no hint.
+  if (status === 404 && code === "not_found") {
+    return " An id in this call is unknown to this key. Ids come from the list tools: list_apps (app_id), list_links (link_id), list_campaigns (campaign_id), list_integrations (connection_id), list_api_keys (key_id), list_webhooks (subscription_id).";
+  }
+  if (code === "forbidden_scope") return " This key lacks the scope this call needs. Call whoami to see its scopes; a change needs a read/write key.";
+  if (code === "forbidden_app" || code === "workspace_key_required") return " This key is limited to one app. Call whoami to see which, or use a workspace key.";
+  return "";
+}
+
 export function toToolResult(result: ApiResult): ToolContent {
   if (!result.ok) {
     const envelope = isApiErrorEnvelope(result.json)
@@ -410,18 +444,16 @@ export function toToolResult(result: ApiResult): ToolContent {
     // OAuth error page — and those routinely echo the request, including the Authorization header.
     // Putting that verbatim into an agent's context, and into whatever logs it, would leak the
     // management key this server authenticates with.
-    const excerpt = !hasMessage && result.rawBody
+    // A validation failure names its fields under error.fields ({ field: [reasons] }); printing them
+    // is what lets an agent fix the argument instead of retrying the same call.
+    const fieldsText = rejectedFieldsText(envelope?.error?.fields);
+    const excerpt = !hasMessage && fieldsText === "" && result.rawBody
       ? ` — body: ${redact(result.rawBody.replace(/\s+/g, " ").trim()).slice(0, 300)}`
-      : "";
-    // 401 is the same code for an absent header, a wrong key, a revoked key and an expired one, so
-    // it is worth naming the variable the user can actually check.
-    const hint = result.status === 401
-      ? " Check ATTRKIT_API_KEY: this is the same error for a missing, wrong, revoked or expired key."
       : "";
     return {
       content: [{
         type: "text",
-        text: `AttriKit API error (${result.status || "network"}): ${code}${message}${retryAfter}${excerpt}${hint}`,
+        text: `AttriKit API error (${result.status || "network"}): ${code}${message}${fieldsText}${retryAfter}${excerpt}${errorHint(result.status, code)}`,
       }],
       isError: true,
     };
@@ -530,6 +562,7 @@ export const TOOL_NAMES = [
   "update_app",
   "archive_app",
   "get_publishable_key",
+  "get_sdk_integration_guide",
   "rotate_publishable_key",
   "list_api_keys",
   "create_api_key",
@@ -543,6 +576,9 @@ export const TOOL_NAMES = [
   "list_event_deliveries",
   "get_campaign_decision",
   "record_campaign_decision",
+  "get_apple_notifications",
+  "get_traffic_integrity",
+  "get_meta_dataset_quality",
   "get_attribution_rollup",
   "get_spend",
   "import_spend",
@@ -562,7 +598,25 @@ export const TOOL_NAMES = [
   "lookup_customer_attribution",
 ] as const;
 
-export const SERVER_VERSION = "2.1.0";
+export type ToolName = (typeof TOOL_NAMES)[number];
+
+export const SERVER_VERSION = "2.3.0";
+// The identity every listing shows. server.json and manifest.json repeat the title and the
+// description, and index.test.ts holds the three equal.
+export const SERVER_NAME = "attrkit";
+export const SERVER_TITLE = "AttriKit";
+export const SERVER_DESCRIPTION = "Run AttriKit web-to-app attribution from an agent: apps, campaign links, spend, decisions, exports";
+export const SERVER_WEBSITE_URL = "https://attrikit.io/en/docs/mcp";
+const SERVER_ICONS = [
+  { src: "https://attrikit.io/icons/icon-192.png", mimeType: "image/png", sizes: ["192x192"] },
+  { src: "https://attrikit.io/favicon.svg", mimeType: "image/svg+xml", sizes: ["any"] },
+];
+/** Returned at initialize; clients put it in the model's context, so it stays short. */
+export const SERVER_INSTRUCTIONS = [
+  "AttriKit is web-to-app attribution. Setup: whoami, list_apps, create_app if missing, get_publishable_key, get_sdk_integration_guide (ios or android) before wiring, list_recent_events, create_campaign_link, configure_revenuecat if used.",
+  "Before Meta/TikTok: check create_integration has outbound_mode (else upgrade @attrkit/mcp to 2.3.0+), check MMP deps and ask if another sender runs. If yes/unsure, use enable=false and outbound_mode=observe_only, verify via list_integrations, then enable (drafts: set_delivery_options first); else create_integration (enable true, all eight owners). Switch to live via update_integration once the old sender stops.",
+  "Check a fresh event with list_event_deliveries (testEventCode: new Meta ones only, removed once sent). Keys may be read-only or limited to one app. Page with cursor. Retry writes with idempotency_key. Report get_campaign_decision verbatim, then list_campaigns.",
+].join(" ");
 
 const periodSchema = z
   .enum(["7d", "30d", "90d", "all"])
@@ -589,18 +643,33 @@ const encodeOpaquePathSegment = (value: string): string =>
 const idempotencyKeySchema = z.string().max(255)
   .describe("Stable retry key for this exact mutation.")
   .optional();
-const ownersSchema = z.record(
-  z.string(),
-  z.enum(["attrkit", "revenuecat", "customer"]),
-);
+// The eight event families the API maps (packages/shared EVENT_FAMILIES; index.test.ts holds the keys
+// equal), each optional. Any other key is still accepted and forwarded with an owner value, as 2.1.0's
+// record schema did (the API keeps only families it knows): refusing or dropping one would change the
+// published input contract, a major release (.changeset/README.md), and would hide a family the API adds.
+const ownerSchema = z.enum(["attrkit", "revenuecat", "customer"]);
+const familyOwner = (family: string) => ownerSchema.optional().describe(`Whose copy of the ${family} events is forwarded.`);
+const ownersSchema = z.object({
+  install: familyOwner("install"),
+  session: familyOwner("session"),
+  trial: familyOwner("trial"),
+  subscription: familyOwner("subscription"),
+  purchase: familyOwner("purchase"),
+  refund: familyOwner("refund"),
+  paywall: familyOwner("paywall"),
+  business: familyOwner("business"),
+}).catchall(ownerSchema);
 // No default on either: an absent option keeps the API's own ('all', 'purchase' on create; unchanged
 // on update), and a default here would put the field into every request body.
+const outboundModeSchema = z.enum(["live", "observe_only"]).optional().describe("Observe only pulls spend while suppressing ad conversions. Live sends new events after cutover.");
 const deliveryScopeSchema = z.enum(["all", "attributed"]).optional()
-  .describe("Which events a Meta or TikTok integration sends. all (the API's default): the events of every install with measurement consent, organic ones included. attributed: send only events of installs AttriKit attributes to this connection's network (click ID, link token, or a Matched install at or above the delivery floor); others are suppressed with attributed_only_suppressed. Meta and TikTok only: a Google integration refuses attributed.");
+  .describe("Which events a Meta or TikTok integration sends. all (the API's default): the events of every install with measurement consent, organic ones included; a Matched install below the delivery floor is sent as an unattributed one, without the ad or click it was matched to. attributed: send only events of installs AttriKit attributes to this connection's network (click ID, link token, or a Matched install at or above the delivery floor); others are suppressed with attributed_only_suppressed, or with device_match_confidence_suppressed for a Matched install below the floor. Under both, a Matched install at or above the floor that is tied to another network's click is suppressed with device_match_network_suppressed, and an app whose device_matching_mode is strict sends no Matched install at any confidence, with the reason device_match_strict_suppressed. An install whose country has an entry in delivery_scope_overrides takes that scope instead. Meta and TikTok only: a Google integration refuses attributed.");
 const deliveryScopeOverridesSchema = z.record(z.string().regex(/^[A-Z]{2}$/), z.enum(["all", "attributed"])).optional()
   .describe("Per-country override of delivery_scope for a Meta or TikTok integration: an upper-case ISO 3166-1 alpha-2 country code to all or attributed, for example {\"MX\": \"all\"} to send every install made in Mexico while delivery_scope stays attributed elsewhere. The country is the install's own, taken from the request IP at its first open; an install whose country has no entry, or has none, takes delivery_scope. On update the object replaces the whole map and {} clears it. At most 50 countries. A Google integration refuses attributed entries.");
 const renewalEventSchema = z.enum(["purchase", "custom"]).optional()
   .describe("How a renewal reaches Meta website and TikTok web events. purchase (the API's default): as Purchase with its price and currency. custom: as the custom event subscription_renewed with its price and currency, so Purchase counts one-time purchases only. App events are unchanged. A Google integration refuses custom.");
+const appIdsSchema = z.array(z.string().uuid()).min(1).max(100).nullable().optional()
+  .describe("Optional per-app routing scope: a non-empty array of app UUIDs in this workspace whose events route to this destination, or null for all workspace apps (the default). Applies to Meta, TikTok, and Google integrations. Empty arrays or UUIDs outside the workspace are rejected.");
 // The list endpoints return a next_cursor the agent can SEE, while three of these tools had no way
 // to send one back — so an agent that noticed the cursor re-issued the identical call and looped,
 // and a workspace past the default page reported on the first page and said nothing. list_links
@@ -666,7 +735,7 @@ function validatePairedAdIds(
   }
 }
 
-const spendRowSchema = z.object({
+const spendRowSchema = z.strictObject({
   campaign_id: z.string().optional()
     .describe("The AttriKit campaign UUID, NOT the ad network's own campaign id (that is create_campaign_link.network_campaign_id). It is the most common mistake here: read it from list_campaigns. The API rejects a network id by name. Preferred snake_case spelling."),
   campaignId: z.string().optional()
@@ -730,13 +799,42 @@ function normalizeSpendRow(row: SpendRowInput) {
   };
 }
 
+/** A tool's arguments as registerTool takes them: one zod schema per argument name. */
+interface ToolArguments { [argument: string]: z.ZodType }
+
 /** Build the MCP server with the AttriKit tools bound to `config`. */
 export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpServer {
-  const server = new McpServer({ name: "attrkit", version: SERVER_VERSION });
+  const server = new McpServer(
+    {
+      name: SERVER_NAME,
+      title: SERVER_TITLE,
+      version: SERVER_VERSION,
+      description: SERVER_DESCRIPTION,
+      websiteUrl: SERVER_WEBSITE_URL,
+      icons: SERVER_ICONS,
+    },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
   const call = (path: string, options?: Parameters<typeof callApi>[2]) =>
     callApi(config, path, { fetchImpl, ...options });
+  // Every tool goes through here so its listed description carries the TOOL_GUIDE text and every
+  // successful result declares the one structuredContent shape toToolResult produces.
+  const register = <Args extends ToolArguments>(
+    name: ToolName,
+    definition: { title: string; description: string; inputSchema: Args; annotations: ToolAnnotations },
+    handler: ToolCallback<z.ZodObject<Args>>,
+  ) => server.registerTool<typeof RESULT_SCHEMA, z.ZodObject<Args, z.core.$strip | z.core.$strict>>(
+    name,
+    {
+      ...definition,
+      inputSchema: definition.annotations.readOnlyHint ? z.object(definition.inputSchema) : z.strictObject(definition.inputSchema),
+      description: guidedDescription(definition.description, TOOL_GUIDE[name]),
+      outputSchema: RESULT_SCHEMA,
+    },
+    handler,
+  );
 
-  server.registerTool(
+  register(
     "whoami",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -747,7 +845,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     async () => toToolResult(await call("/api/v1/whoami")),
   );
 
-  server.registerTool(
+  register(
     "get_usage_cap",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -758,10 +856,10 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     async () => toToolResult(await call("/api/v1/workspace/usage-cap")),
   );
 
-  server.registerTool(
+  register(
     "set_usage_cap",
     {
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       title: "Set the workspace usage cap",
       description: "Set a monthly qualified-install cap of at least 10,000 and its alert email. Pass null for both values to clear the cap. Requires a workspace-scoped write key.",
       inputSchema: {
@@ -804,7 +902,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "list_apps",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -820,7 +918,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "create_app",
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -831,7 +929,8 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
         bundle_id: z.string().min(3).max(255)
           .describe("The iOS bundle id or Android package name, for example com.example.app, 3 to 255 characters."),
         platform: z.enum(["iOS", "Android"]).describe("The app's platform: iOS or Android."),
-        store_url: z.string().url().describe("The app's App Store or Google Play page URL."),
+        store_url: z.union([z.literal(""), z.string().url()]).optional()
+          .describe("The app's App Store or Google Play page URL. Omit (or pass empty string) for a pre-launch app; add it in Settings or via update_app before creating links or launching live Meta ads."),
         timezone: z.string().max(64).optional()
           .describe("The app's timezone, at most 64 characters. The API uses UTC when omitted."),
         device_matching_mode: z.enum(["on", "strict"]).optional()
@@ -848,7 +947,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
       device_matching_mode,
       idempotency_key,
     }) => {
-      const body: JsonRequestBody = { name, bundleId: bundle_id, platform, storeUrl: store_url };
+      const body: JsonRequestBody = { name, bundleId: bundle_id, platform, ...(store_url && { storeUrl: store_url }) };
       if (timezone) body.timezone = timezone;
       if (device_matching_mode) body.deviceMatchingMode = device_matching_mode;
       return toToolResult(await call("/api/v1/apps", {
@@ -859,7 +958,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "get_app",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -870,10 +969,10 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     async ({ app_id }) => toToolResult(await call(`/api/v1/apps/${encodeOpaquePathSegment(app_id)}`)),
   );
 
-  server.registerTool(
+  register(
     "update_app",
     {
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       title: "Update an app",
       description: "Update app metadata, store destination, timezone or coverage mode.",
       inputSchema: {
@@ -916,7 +1015,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "archive_app",
     {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -929,7 +1028,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
     "get_publishable_key",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -942,7 +1041,28 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     )),
   );
 
-  server.registerTool(
+  register(
+    "get_sdk_integration_guide",
+    {
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      title: "Get the SDK integration guide",
+      description: "Return the rules and snippets for wiring the AttriKit iOS or Android SDK so AttriKit has the most signal to send to ad networks: consent, purchase events and their values, StoreKit/Play Billing filters, paywall views, campaign link placement, and destination settings. Fixed text, no API call.",
+      inputSchema: {
+        platform: z.enum([...SDK_INTEGRATION_PLATFORMS, "iOS", "Android"] as const)
+          .describe("The app's platform: ios/iOS or android/Android."),
+      },
+    },
+    ({ platform }) => {
+      const normalized = platform.toLowerCase() === "android" ? "android" : "ios";
+      return toToolResult({
+        ok: true,
+        status: 200,
+        json: { data: sdkIntegrationGuide(normalized) },
+      });
+    },
+  );
+
+  register(
     "rotate_publishable_key",
     {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -959,7 +1079,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     )),
   );
 
-  server.registerTool(
+  register(
     "list_api_keys",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -970,7 +1090,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     async () => toToolResult(await call("/api/v1/api-keys")),
   );
 
-  server.registerTool(
+  register(
     "create_api_key",
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -993,7 +1113,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
       })),
   );
 
-  server.registerTool(
+  register(
     "revoke_api_key",
     {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -1006,7 +1126,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
     "list_links",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1028,14 +1148,14 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
     "list_campaigns",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "List campaigns",
       description:
         "List ad campaigns with their honest profit surface. `call` preserves the original v1 fail-closed automation behavior for multi-component rows; `recommended_call` is the additive SCALE/CUT/HOLD recommendation the current engine made. It is backed by `envelope_lower`/`envelope_central`/`envelope_upper`. Read `aggregation_basis` before quoting the low end: single_component_quantiles means it is a calibrated 5th percentile; marginal_endpoint_sum_no_joint_coverage means it is the sum of each component period's own low end, which is pessimistic against independence but is NOT a floor or a guarantee, so describe it as a scenario. The quantile-named `profit_p05`/`profit_p50`/`profit_p95` are null unless one component supplied calibrated ones. Also includes spend, retention, and payback.",
-      inputSchema: { app_id: appIdSchema, period: periodSchema, from: rangeFromSchema, to: rangeToSchema, cursor: cursorSchema, limit: listLimitSchema },
+      inputSchema: { app_id: appIdSchema, period: periodSchema.describe("Reporting window: 7d, 30d, 90d or all. Omitted, the API uses 30d."), from: rangeFromSchema, to: rangeToSchema, cursor: cursorSchema, limit: listLimitSchema },
     },
     async ({ app_id, period, from, to, cursor, limit }) => {
       const query = {
@@ -1050,7 +1170,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "list_ads",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1077,7 +1197,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
     "list_recent_events",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1103,7 +1223,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
     "list_event_deliveries",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1140,7 +1260,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     )),
   );
 
-  server.registerTool(
+  register(
     "get_campaign_decision",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1149,7 +1269,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
         "Return AttriKit's profit DECISIONS for your campaigns: the scale/cut/hold call and confidence, computed by the attribution engine. Report the `call` VERBATIM — do not recompute or override it; when it says not_enough_data, say so. This is the tool to drive budget automation.",
       inputSchema: {
         app_id: appIdSchema,
-        period: periodSchema,
+        period: periodSchema.describe("Reporting window: 7d, 30d, 90d or all. Omitted, the API uses all."),
         cursor: cursorSchema,
         limit: listLimitSchema,
       },
@@ -1164,7 +1284,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
     "record_campaign_decision",
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -1196,7 +1316,40 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
+    "get_apple_notifications",
+    {
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      title: "Apple notification status",
+      description: "Read the webhook URL, production receipt status and last Apple server notification.",
+      inputSchema: { app_id: requiredAppIdSchema },
+    },
+    async ({ app_id }) => toToolResult(await call(`/api/v1/apps/${encodeOpaquePathSegment(app_id)}/apple-notifications`)),
+  );
+
+  register(
+    "get_traffic_integrity",
+    {
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      title: "Traffic integrity",
+      description: "Read traffic integrity signals for an app, campaign or reporting window.",
+      inputSchema: { app_id: appIdSchema, campaign_id: z.string().uuid().optional().describe("Filter to this AttriKit campaign UUID."), period: periodSchema, from: rangeFromSchema, to: rangeToSchema },
+    },
+    async ({ app_id, campaign_id, period, from, to }) => toToolResult(await call("/api/v1/reports/traffic-integrity", { query: { app_id, campaign_id, period, from, to } })),
+  );
+
+  register(
+    "get_meta_dataset_quality",
+    {
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      title: "Meta dataset quality",
+      description: "Read dataset quality for a Meta connection with a workspace key.",
+      inputSchema: { connection_id: z.string().min(1).describe("The Meta connection id from list_integrations."), limit: z.number().int().min(1).max(90).optional().describe("Maximum history entries to return, from 1 to 90.") },
+    },
+    async ({ connection_id, limit }) => toToolResult(await call(`/api/v1/integrations/${encodeOpaquePathSegment(connection_id)}/dataset-quality`, { query: { limit: limit?.toString() } })),
+  );
+
+  register(
     "get_attribution_rollup",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1209,21 +1362,21 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
       toToolResult(await call("/api/v1/reports/overview", { query: { appId: app_id, period, from, to } })),
   );
 
-  server.registerTool(
+  register(
     "create_campaign_link",
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Create a campaign tracking link",
       description:
-        "Create a web-to-app tracking link for an ad campaign. Requires a write-scoped API key. Returns the link: tracking_url is the campaign link to use in the ad (for meta the ad's Website URL, for tiktok the ad's destination, for google the tracking template with the App Store URL kept as the final URL); url is only the App Store destination you passed, never the link to put in an ad. tracking_url is null when the server has no link origin configured or the network is unrecognized; then create the link in AttriKit, Links.",
+        "Create a web-to-app tracking link for an ad campaign or an owned channel. Share an owned tracking_url directly, optionally adding owned_channel and UTM parameters. Requires a write-scoped API key. Returns the link: tracking_url is the campaign link to use in the ad (for meta the ad's Website URL, for tiktok the ad's destination, for google the tracking template with the store URL kept as the final URL); url is only the store destination you passed, never the link to put in an ad. tracking_url is null when the server has no link origin configured or the network is unrecognized; then create the link in AttriKit, Links.",
       inputSchema: {
         app_id: requiredAppIdSchema.describe("The app id the link belongs to."),
-        network: z.enum(["meta", "google", "tiktok"]).describe("The ad network delivering the campaign."),
-        destination_url: z.string().url().describe("The App Store URL to send users to."),
+        network: z.enum(["meta", "google", "tiktok", "owned"]).describe("The ad network, or owned for email, SMS, QR codes, creators, referrals and web links."),
+        destination_url: z.string().url().describe("The App Store or Google Play URL to send users to."),
         campaign_name: z.string().max(120).optional().describe("Optional human-readable campaign name."),
-        network_campaign_id: z.string().optional().describe("The AD NETWORK's own campaign id (for Meta, the campaign ID in Ads Manager, which exists as soon as the campaign is saved, even as a draft). pull_network_spend matches report rows on it, so set it on every link whose spend you will pull: a link created without it can never match. Create the network campaign first, then the link, then paste the link into the ad."),
+        network_campaign_id: z.string().optional().describe("The AD NETWORK's own campaign id (for Meta, the campaign ID in Ads Manager, which exists as soon as the campaign is saved, even as a draft). pull_network_spend matches report rows on it, so set it on every link whose spend you will pull: a link created without it matches no spend until update_link_status attaches the id. Create the network campaign first, then the link, then paste the link into the ad."),
         campaign_id: z.string().optional().describe("Optional EXISTING AttriKit campaign uuid (from list_campaigns) to attach this link to. Not the ad network's id: use network_campaign_id for that. Pass one or the other, not both."),
-        serve_landing: z.boolean().optional().describe("Serve the landing bridge on this link. Defaults to true at the API."),
+        serve_landing: z.boolean().optional().describe("Serve the landing bridge on this link. Defaults to true at the API; leave it on. The bridge page is what adds the browser enrichment Meta and TikTok links use and, for a Google Play destination, the install referrer; false sends people straight to the store without either, so fewer installs match their click exactly."),
         idempotency_key: idempotencyKeySchema,
       },
     },
@@ -1248,10 +1401,10 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "update_link_status",
     {
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       title: "Enable or disable a campaign link, or attach its network campaign id",
       description: "Change a tracking link between active and disabled, and/or attach the ad network's own campaign id to a link created without one (then pull_network_spend can match its spend). Send status, network_campaign_id, or both. A campaign that already has a different network id is refused with 409 network_campaign_conflict.",
       inputSchema: {
@@ -1273,7 +1426,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "get_spend",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1293,10 +1446,10 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     })),
   );
 
-  server.registerTool(
+  register(
     "import_spend",
     {
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       title: "Import ad spend",
       description: "Import campaign or creative-level spend rows.",
       inputSchema: {
@@ -1351,7 +1504,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "set_cost_model",
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -1406,12 +1559,12 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "pull_network_spend",
     {
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       title: "Pull spend from an ad network",
-      description: "Fetch and import creative-level spend from a configured Meta, Google or TikTok connection. AttriKit already pulls every enabled connection every 6 hours, covering today and the 3 days before; call this for an immediate pull or a longer window. Report rows are kept only for campaigns whose network id AttriKit knows (create_campaign_link.network_campaign_id); if none match, the call fails and imports nothing. A network reports rows only for ads that have delivered, so the first useful pull is after the ads start spending.",
+      description: "Fetch and import creative-level spend from a configured Meta, Google or TikTok connection. AttriKit already refreshes today's spend for every enabled connection every 30 minutes and backfills the 3 prior days every 6 hours; call this for an immediate pull or a longer window. Meta and TikTok spend currency is auto-detected from the network (Meta account_currency; TikTok report rows, else the advertiser's billing currency), and a currency set on the connection is only the fallback. Report rows are kept only for campaigns whose network id AttriKit knows (create_campaign_link.network_campaign_id); if none match, the call fails and imports nothing. A network reports rows only for ads that have delivered, so the first useful pull is after the ads start spending.",
       inputSchema: {
         app_id: requiredAppIdSchema,
         network: z.enum(["meta", "google", "tiktok"]).describe("The network to pull from: meta, google or tiktok. It needs an active integration."),
@@ -1437,7 +1590,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "list_integrations",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1448,34 +1601,38 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     async () => toToolResult(await call("/api/v1/integrations")),
   );
 
-  server.registerTool(
+  register(
     "create_integration",
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Create an ad-network integration",
-      description: "Store encrypted network credentials and choose, for each of the eight event families (install, session, trial, subscription, purchase, refund, paywall, business), which source's copy AttriKit forwards to the network. AttriKit always does the sending; the owner only picks the copy. attrkit = the events your app reports through the AttriKit SDK (the RevenueCat copy of that family is dropped). revenuecat = the events AttriKit received from your RevenueCat webhook (the SDK copy is dropped); RevenueCat itself sends nothing to the network. customer = events your own servers post to AttriKit. If your app reports subscriptions only through RevenueCat, set trial, subscription, purchase and refund to revenuecat, or none of them reach the network. For Meta and TikTok, delivery_scope and renewal_event are optional; left out, the integration sends every install's events and renewals as Purchase.",
+      description: "Store encrypted network credentials and choose, for each of the eight event families (install, session, trial, subscription, purchase, refund, paywall, business), which source's copy AttriKit forwards to the network. AttriKit always does the sending; the owner only picks the copy. attrkit = the events your app reports through the AttriKit SDK (the RevenueCat copy of that family is dropped). revenuecat = the events AttriKit received from your RevenueCat webhook (the SDK copy is dropped); RevenueCat itself sends nothing to the network. customer = events your own servers post to AttriKit. If your app reports subscriptions only through RevenueCat, set trial, subscription, purchase and refund to revenuecat, or none of them reach the network, so call configure_revenuecat first. Pass enable: true with all eight families to start delivery; without it the integration is a draft that sends nothing. By default one integration covers every app of the workspace; optional app_ids restricts routing to specific workspace apps (or null for all workspace apps). For Meta and TikTok, delivery_scope and renewal_event are optional; left out, the integration sends every install's events and renewals as Purchase. After enabling, list_event_deliveries shows whether events were sent.",
       inputSchema: {
         network: z.enum(["meta", "google", "tiktok"]).describe("The ad network: meta, google or tiktok."),
         account_ref: z.string().min(1)
           .describe("The ad account: for Meta the ad account ID starting with act_, for Google the Ads customer ID (123-456-7890), for TikTok the advertiser ID."),
         credential: z.string().min(1)
-          .describe("The network credential, a JSON object written as a string. Meta: pixelId and accessToken. Google: linkId (conversions), accessToken and developerToken (spend). TikTok: eventSourceId (your Pixel code) and accessToken. Stored encrypted and never returned."),
+          .describe("The network credential, a JSON object written as a string. Meta: pixelId (the ID of a Web dataset in Events Manager) and accessToken; optional testEventCode (events then show in the dataset's Test events tab, and a Sandbox or TestFlight install's events are sent; remove it with update_integration rotate before the campaign runs), currency (the ad account's, for spend), and actionSource (website by default; app only for a dataset linked to a Meta app). Google: linkId (conversions), accessToken and developerToken (spend), optional loginCustomerId under a manager account. TikTok: eventSourceId (your Pixel code) and accessToken; optional eventSource (web by default; app only for an allowlisted account, with the TikTok App ID as eventSourceId) and currency. Every key: https://attrikit.io/en/docs/integrations/meta and the TikTok and Google pages beside it. Stored encrypted and never returned."),
         owners: ownersSchema.describe("For each event family, whose copy is forwarded: attrkit, revenuecat or customer (see the tool description). Enabling a destination requires ALL eight families to be present, or the API rejects the call."),
         enable: z.boolean().optional()
-          .describe("true starts delivery at once, which needs all eight families in owners. false (the default) saves a draft that sends nothing."),
+          .describe("Pass true: it starts delivery at once, which needs all eight families in owners. false, the default when omitted, saves a draft that sends nothing until update_integration enable."),
+        outbound_mode: outboundModeSchema,
         delivery_scope: deliveryScopeSchema,
         delivery_scope_overrides: deliveryScopeOverridesSchema,
         renewal_event: renewalEventSchema,
+        app_ids: appIdsSchema,
         idempotency_key: idempotencyKeySchema,
       },
     },
-    async ({ network, account_ref, credential, owners, enable, delivery_scope, delivery_scope_overrides, renewal_event, idempotency_key }) => {
+    async ({ network, account_ref, credential, owners, enable, outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids, idempotency_key }) => {
       const body: JsonRequestBody = { network, account_ref, credential, owners, enable: enable ?? false };
       // Sent only when supplied, so a create without them is byte for byte what 1.3.0 sent and keeps
       // the API's idempotency fingerprint for the same body.
+      if (outbound_mode !== undefined) body.outbound_mode = outbound_mode;
       if (delivery_scope !== undefined) body.delivery_scope = delivery_scope;
       if (delivery_scope_overrides !== undefined) body.delivery_scope_overrides = delivery_scope_overrides;
       if (renewal_event !== undefined) body.renewal_event = renewal_event;
+      if (app_ids !== undefined) body.app_ids = app_ids;
       return toToolResult(await call("/api/v1/integrations", {
         method: "POST",
         idempotencyKey: idempotency_key,
@@ -1484,31 +1641,35 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "update_integration",
     {
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       title: "Update an ad-network integration",
-      description: "Rotate credentials or enable/disable an integration. set_delivery_options changes delivery_scope, delivery_scope_overrides, renewal_event or any of them on a Meta or TikTok integration, in any status, without touching its credential or status; give at least one.",
+      description: "Rotate credentials or enable/disable an integration. set_delivery_options changes outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids or any of them in any status, without touching its credential or status; give at least one (delivery_scope, delivery_scope_overrides and renewal_event apply to Meta and TikTok; app_ids applies to Meta, TikTok and Google).",
       inputSchema: {
         connection_id: z.string().describe("The integration id, as returned by list_integrations."),
         action: z.enum(["rotate", "disable", "enable", "set_delivery_options"])
-          .describe("rotate replaces the credential (send credential). disable stops delivery. enable starts it, once every one of the eight event families has a sender. set_delivery_options changes delivery_scope, delivery_scope_overrides, renewal_event or any of them."),
+          .describe("rotate replaces the credential (send credential), for example to remove a Meta testEventCode. disable stops delivery. enable starts it, once every one of the eight event families has a sender, and on an enabled integration changes the owners it is sent. set_delivery_options changes outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids or any of them."),
         credential: z.string().optional()
           .describe("The new credential for rotate, in create_integration's format: a JSON object written as a string. Stored encrypted and never returned."),
         owners: ownersSchema.optional()
-          .describe("Read by enable: the sender (attrkit, revenuecat or customer) of some or all event families, merged over the saved ones. Every family must end up with a sender, or the API rejects the call."),
+          .describe("Read by enable: the sender (attrkit, revenuecat or customer) of some or all event families, merged over the saved ones. Every family must end up with a sender, or the API rejects the call. enable on an integration that is already enabled changes only these owners, so it is also how to move families to revenuecat later."),
+        outbound_mode: outboundModeSchema,
         delivery_scope: deliveryScopeSchema,
         delivery_scope_overrides: deliveryScopeOverridesSchema,
         renewal_event: renewalEventSchema,
+        app_ids: appIdsSchema,
         idempotency_key: idempotencyKeySchema,
       },
     },
-    async ({ connection_id, action, credential, owners, delivery_scope, delivery_scope_overrides, renewal_event, idempotency_key }) => {
+    async ({ connection_id, action, credential, owners, outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids, idempotency_key }) => {
       const body: JsonRequestBody = { action };
+      if (outbound_mode !== undefined) body.outbound_mode = outbound_mode;
       if (delivery_scope !== undefined) body.delivery_scope = delivery_scope;
       if (delivery_scope_overrides !== undefined) body.delivery_scope_overrides = delivery_scope_overrides;
       if (renewal_event !== undefined) body.renewal_event = renewal_event;
+      if (app_ids !== undefined) body.app_ids = app_ids;
       // Presence, not truthiness: `credential` is `z.string().optional()`, so an empty string is a
       // value the caller supplied and the schema accepted. Dropping it turned an attributable
       // "credential is invalid" answer into a silent "no credential was sent".
@@ -1525,7 +1686,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "delete_integration",
     {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -1539,7 +1700,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     )),
   );
 
-  server.registerTool(
+  register(
     "get_revenuecat",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1552,10 +1713,10 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     )),
   );
 
-  server.registerTool(
+  register(
     "configure_revenuecat",
     {
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       title: "Configure RevenueCat",
       description: "Store the RevenueCat provider app id and encrypted authorization secret for an app, and optionally the webhook signing secret (omitted, the stored one is kept).",
       inputSchema: {
@@ -1581,7 +1742,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "list_webhooks",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -1592,7 +1753,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     async () => toToolResult(await call("/api/v1/webhooks")),
   );
 
-  server.registerTool(
+  register(
     "create_webhook",
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -1621,7 +1782,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "delete_webhook",
     {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -1635,16 +1796,16 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     )),
   );
 
-  server.registerTool(
+  register(
     "export_events",
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "Export events and installs",
-      description: "Export one app's events and installs for an inclusive date range. By default (version 1) the answer is the seven-column CSV, event rows capped at the 100,000 most recent INSIDE the range; narrow the range until it is safely below that cap when a complete snapshot is required. Pass version 2 for the wide record export (campaign, ad, evidence and revenue columns, plus unmatched_reason, the best candidate's match_* score, posterior, z_null, runner-up odds and evidence groups, and link_placement / link_site_source_name), oldest first, as csv or ndjson and paged: each page holds up to `limit` records (10,000 by default), and when another page follows the result carries next_cursor, which you send back as `cursor` with the same app_id, from and to. No next_cursor means the last page.",
+      description: "Export one app's events and installs for an inclusive date range. By default (version 1) the answer is the seven-column CSV, event rows capped at the 100,000 most recent INSIDE the range; narrow the range until it is safely below that cap when a complete snapshot is required. Pass version 2 for the wide record export (campaign, ad, evidence and revenue columns, plus unmatched_reason, the best candidate's match_* score, posterior, z_null, runner-up odds and evidence groups, and link_placement / link_site_source_name), oldest first, as csv or ndjson and paged: each page holds up to `limit` records (10,000 by default), and when another page follows the result carries next_cursor, which you send back as `cursor` with the same app_id, from and to. No next_cursor means the last page. A CSV answer's structuredContent.value is the CSV text itself, ready to write to a .csv file; its text block is that string JSON-encoded.",
       inputSchema: {
         app_id: requiredAppIdSchema,
-        from: z.string().describe("ISO date or timestamp"),
-        to: z.string().describe("ISO date or timestamp"),
+        from: z.string().describe("Start of the range, inclusive: a UTC calendar date, YYYY-MM-DD only (the API refuses a timestamp)."),
+        to: z.string().describe("End of the range, inclusive: a UTC calendar date, YYYY-MM-DD only (the API refuses a timestamp)."),
         version: z.number().int().min(1).max(2).optional()
           .describe("Export version, 1 or 2. Omit for version 1, the original CSV, unchanged. format, limit and cursor need version 2."),
         format: z.enum(["csv", "ndjson"]).optional()
@@ -1676,23 +1837,23 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "send_server_event",
     {
       // Not read-only: it stores an event and queues its network postbacks. Not destructive: nothing
       // is overwritten or removed. Replaying an event_id is safe (the API answers status duplicate).
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "Report an event from your backend",
-      description: "Report an event for one of your users from your own backend, by the customer_user_id your app passed to AttriKit.setUserID; no device installation id is needed. The event is attached to the install that id resolves to and reaches the destinations whose sender for its family is Your servers. Requires a write-scoped API key. Answers status accepted, duplicate (this event_id was already stored) or suppressed (consent.measurement is not granted, so nothing was collected), with the install_epoch_id it resolved to. 404 customer_user_not_found means no install identified with this id.",
+      description: "Report an event for one of your users from your own backend, by the customer_user_id your app passed to AttriKit.setUserID; no device installation id is needed. The event is attached to the install that id resolves to and reaches the destinations whose sender for its family is customer (Your servers in the dashboard). Requires a write-scoped API key. Answers status accepted, duplicate (this event_id was already stored) or suppressed (consent.measurement is not granted, so nothing was collected), with the install_epoch_id it resolved to. 404 customer_user_not_found means no install identified with this id.",
       inputSchema: {
         app_id: requiredAppIdSchema,
         customer_user_id: z.string().min(1).max(256).describe("The opaque id your app passed to AttriKit.setUserID. Refused when it looks like an email address or phone number. Hashed on arrival, never stored."),
         event_id: z.string().uuid().describe("Your id for this event. A second event with the same id is a duplicate and is not written again."),
-        event_name: z.string().min(1).max(128).regex(/^[a-z][a-z0-9_.-]*$/).describe("Canonical event name, for example purchase or subscription_started."),
+        event_name: z.string().min(1).max(128).regex(/^[a-z][a-z0-9_.-]*$/).describe("Canonical event name, for example purchase, subscription_started, subscription_renewed or refund."),
         event_version: z.number().int().positive()
           .describe("The version of this event's definition, a positive integer. The SDKs send 1 by default."),
         occurred_at: z.string().datetime({ offset: true }).describe("When the event happened, ISO 8601 with a UTC offset."),
-        consent: z.object({
+        consent: z.strictObject({
           measurement: z.enum(["granted", "denied", "unknown"])
             .describe("The user's measurement consent: granted, denied or unknown. Only a granted event is collected."),
           tracking: z.enum(["granted", "denied", "unknown"])
@@ -1706,7 +1867,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
           }).strict().optional().describe("Optional. The user's answers to Google's EU consent questions, sent to Google with this event. A value left out is derived from tracking; an unknown key is refused, as the API refuses it."),
         }).describe("The per-event consent SDK events carry. An event whose measurement is not granted is not collected."),
         properties: z.record(z.string(), z.union([z.string().max(1_024), z.number(), z.boolean(), z.null()])).optional()
-          .describe("Scalar values only, at most 64 keys. Revenue is value (major units) or price_minor_units with currency, an ISO 4217 code."),
+          .describe("Scalar values only, at most 64 keys. Revenue is value (major units) with currency and currency_code, both the same ISO 4217 code: Meta and TikTok read currency, Google reads only currency_code. Send price_minor_units only when it comes from your billing system, never scaled on a device."),
         idempotency_key: idempotencyKeySchema,
       },
     },
@@ -1734,7 +1895,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     },
   );
 
-  server.registerTool(
+  register(
     "lookup_customer_attribution",
     {
       // POST on the wire so the user id stays out of URLs and access logs, but it only reads.

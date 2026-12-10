@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { TOOL_GUIDE } from "./tool-guide";
 
 import {
   callApi,
@@ -19,17 +20,8 @@ const config: McpConfig = { apiKey: "sk_test_key", apiUrl: "https://attrikit.io"
 type ApiResult = Parameters<typeof toToolResult>[0];
 type ApiJson = ApiResult["json"];
 
-function productionCsvHeader(): string {
-  const dashboard = readFileSync(
-    new URL("../../../apps/web/lib/dashboard.ts", import.meta.url),
-    "utf8",
-  );
-  const declaration = dashboard.match(/export const DASHBOARD_CSV_COLUMNS = \[([^\]]+)\]/)?.[1];
-  if (!declaration) throw new Error("DASHBOARD_CSV_COLUMNS declaration moved");
-  const columns = [...declaration.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
-  if (columns.length === 0) throw new Error("DASHBOARD_CSV_COLUMNS is empty");
-  return columns.map((column) => `"${column}"`).join(",");
-}
+const EVENT_FAMILIES = ["install", "session", "trial", "subscription", "purchase", "refund", "paywall", "business"] as const;
+const productionCsvHeader = '"type","id","app_id","name_or_grade","method","confidence","received_or_first_open_at"';
 
 // The parts of a listed tool input schema that can hold an argument: its properties, an array's
 // items, a record's values and the branches of a union. Anything else is dropped by the parse.
@@ -66,10 +58,6 @@ function section(source: string, startMarker: string, endMarker: string): string
 
 function backtickedToolNames(source: string): string[] {
   return [...source.matchAll(/`([a-z][a-z_]*)`/g)].map((match) => match[1]!);
-}
-
-function tableToolNames(source: string): string[] {
-  return [...source.matchAll(/\b(?:whoami|[a-z]+(?:_[a-z]+)+)\b/g)].map((match) => match[0]);
 }
 
 function mockFetch(response: {
@@ -280,7 +268,7 @@ describe("callApi", () => {
   });
 
   it("invokes export_events through MCP with its path, query mapping, and CSV response contract", async () => {
-    const csv = `${productionCsvHeader()}\n"install","i_1","app-1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
+    const csv = `${productionCsvHeader}\n"install","i_1","app-1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
     const fetchImpl = mockFetch({
       status: 200,
       rawBody: csv,
@@ -307,7 +295,9 @@ describe("callApi", () => {
       if (!parsedContent.success) {
         throw new Error("export_events returned no text content");
       }
+      // The published output: the text block is the CSV JSON-encoded, and structuredContent.value is the CSV itself.
       expect(JSON.parse(parsedContent.data.text)).toBe(csv);
+      expect(result.structuredContent).toEqual({ value: csv });
     } finally {
       await client.close();
       await server.close();
@@ -352,70 +342,16 @@ describe("toToolResult", () => {
 });
 
 describe("createServer", () => {
-  it("keeps package, public documentation, dashboard count, and tool names synchronized", () => {
+  it("keeps the package version and README inventory synchronized with the server", () => {
     const packageJson = z.object({ version: z.string() }).parse(JSON.parse(readFileSync(
       new URL("../package.json", import.meta.url),
       "utf8",
     )));
     const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-    const llms = readFileSync(
-      new URL("../../../apps/web/public/llms.txt", import.meta.url),
-      "utf8",
-    );
-    const publicDocsSource = readFileSync(
-      new URL(
-        "../../../apps/web/components/marketing/content.ts",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    // The dashboard's tool count is shown on the MCP connect card. It moved out of
-    // api-key-manager.tsx when that component was split (it was over 300 lines and the card is
-    // static instructions sharing no state with the key form), and on 2026-09-23 the number itself
-    // moved into apps/web/lib/mcp-clients.ts, the one module the card, the setup page and /docs/mcp
-    // read MCP facts from. The assertion is about the FACT — the dashboard states the same count
-    // the server registers — so it reads the constant AND that the badge prints that constant.
-    const dashboardSource = readFileSync(
-      new URL(
-        "../../../apps/web/app/[locale]/(app)/dashboard/settings/api-keys/mcp-connect-card.tsx",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    const dashboardCountSource = readFileSync(
-      new URL("../../../apps/web/lib/mcp-clients.ts", import.meta.url),
-      "utf8",
-    );
-    const lockfile = readFileSync(
-      new URL("../../../bun.lock", import.meta.url),
-      "utf8",
-    );
-
     expect(packageJson.version).toBe(SERVER_VERSION);
-    expect(lockfile).toMatch(
-      new RegExp(
-        `"packages/mcp"\\s*:\\s*\\{[\\s\\S]*?"version"\\s*:\\s*"${SERVER_VERSION}"`,
-      ),
-    );
-    const readmeInventory = section(readme, "## What it exposes", "\n\n`get_campaign_decision` returns");
-    const llmsInventory = section(llms, "`@attrkit/mcp` is a stdio MCP server", "Client setup:");
-    const publicInventory = section(
-      publicDocsSource,
-      'caption: "MCP tool inventory"',
-      "\n          ],\n        },",
-    );
-    expect(readmeInventory).toContain(`The server provides ${TOOL_NAMES.length} tools.`);
-    expect(llmsInventory).toContain(`exposes ${TOOL_NAMES.length} tools covering the operational API`);
-    for (const documented of [
-      backtickedToolNames(readmeInventory),
-      backtickedToolNames(llmsInventory),
-      tableToolNames(publicInventory),
-    ]) {
-      expect([...new Set(documented)].sort()).toEqual([...TOOL_NAMES].sort());
-      expect(documented).toHaveLength(TOOL_NAMES.length);
-    }
-    expect(dashboardCountSource).toContain(`export const MCP_TOOL_COUNT = ${TOOL_NAMES.length};`);
-    expect(dashboardSource).toContain("{`${MCP_TOOL_COUNT} tools`}");
+    const inventory = section(readme, "## What it exposes", "\n\n`get_campaign_decision` returns");
+    expect(inventory).toContain(`The server provides ${TOOL_NAMES.length} tools.`);
+    expect(backtickedToolNames(inventory).sort()).toEqual([...TOOL_NAMES].sort());
   });
 
   it("registers exactly the documented tool set without throwing", () => {
@@ -431,6 +367,7 @@ describe("createServer", () => {
       "update_app",
       "archive_app",
       "get_publishable_key",
+      "get_sdk_integration_guide",
       "rotate_publishable_key",
       "list_api_keys",
       "create_api_key",
@@ -444,6 +381,9 @@ describe("createServer", () => {
       "list_event_deliveries",
       "get_campaign_decision",
       "record_campaign_decision",
+      "get_apple_notifications",
+      "get_traffic_integrity",
+      "get_meta_dataset_quality",
       "get_attribution_rollup",
       "get_spend",
       "import_spend",
@@ -1145,6 +1085,10 @@ describe("create_campaign_link forwards serve_landing", () => {
 
     const body = JSON.parse(String(seen.at(-1)?.init?.body ?? "{}"));
     expect(body.serveLanding).toBe(false);
+    await client.callTool({ name: "create_campaign_link", arguments: {
+      app_id: "app-1", network: "owned", destination_url: "https://apps.apple.com/app/id123456789",
+    } });
+    expect(JSON.parse(String(seen.at(-1)?.init?.body))).toMatchObject({ network: "owned" });
 
     // The network's own campaign id is what pull_network_spend matches on; a tool that dropped it
     // would create exactly the unmatched campaign InkLine hit on 2026-09-30.
@@ -1181,7 +1125,7 @@ describe("tool annotations", () => {
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(39);
+    expect(tools).toHaveLength(TOOL_NAMES.length);
     expect(tools.filter((tool) => tool.annotations === undefined)).toHaveLength(0);
 
     const byName = new Map(tools.map((tool) => [tool.name, tool.annotations!]));
@@ -1480,7 +1424,7 @@ describe("nothing externally sourced reaches an agent unredacted", () => {
   });
 
   it("still accepts a real export served without a CSV content type", () => {
-    const csv = `${productionCsvHeader()}\n"install","i_1","a_1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
+    const csv = `${productionCsvHeader}\n"install","i_1","a_1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
     const result = toToolResult({
       ok: true,
       status: 200,
@@ -1553,42 +1497,12 @@ describe("an export is validated positively, not merely for absence of markup", 
   });
 
   it("accepts the header row production actually emits", () => {
-    const csv = `${productionCsvHeader()}\n"install","i_1","a_1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
+    const csv = `${productionCsvHeader}\n"install","i_1","a_1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
     expect(asExport(csv).isError).toBeFalsy();
   });
 
   it("accepts an unquoted CSV, so this is not coupled to our quoting", () => {
     expect(asExport("type,id,app_id\ninstall,i_1,a_1").isError).toBeFalsy();
-  });
-});
-
-describe("reviewed public documentation contracts", () => {
-  const marketing = () => readFileSync(
-    new URL("../../../apps/web/components/marketing/content.ts", import.meta.url),
-    "utf8",
-  );
-
-  it("documents the actual operator-fault webhook path instead of terminal customer failure", () => {
-    const source = marketing();
-    expect(source).toContain("retried on an age-based backoff without consuming");
-    expect(source).toContain("subscription is kept enabled");
-    expect(source).not.toContain("disabled automatically, and the delivery is marked dead rather than retried");
-  });
-
-  it("documents Meta testEventCode as production-affecting credential configuration", () => {
-    const source = marketing();
-    expect(source).toContain("five optional keys are supported");
-    // The credential keys are a table since the 2026-10-03 docs elevation: each row is [key, required, effect].
-    expect(source).toMatch(/\["actionSource", "No", "website unless you set it to app/);
-    expect(source).toMatch(/\["testEventCode", "No", "Adds test_event_code to every Conversions API payload/);
-    expect(source).not.toContain("Three optional keys are worth setting");
-  });
-
-  it("does not promise range completeness for the capped export endpoint", () => {
-    const source = marketing();
-    expect(source).toContain("Each request produces one capped CSV snapshot");
-    expect(source).not.toContain("returns the range in one response");
-    expect(source).not.toContain("returns the whole range");
   });
 });
 
@@ -1692,9 +1606,12 @@ describe("tracking_url passthrough and discoverability", () => {
       const listLinks = tools.find((t) => t.name === "list_links");
       expect(createCampaignLink).toBeDefined();
       expect(listLinks).toBeDefined();
-      expect(createCampaignLink?.description).toContain("tracking_url");
-      expect(createCampaignLink?.description).not.toMatch(/Returns the link id and url\.$/);
-      expect(listLinks?.description).toContain("tracking_url");
+      // The listed description is the tool's own text followed by its TOOL_GUIDE text; assert on the
+      // tool's own text, or the guide's wording and its trailing example would satisfy these checks.
+      const ownText = (description: string | undefined) => description?.split(" Use when: ")[0] ?? "";
+      expect(ownText(createCampaignLink?.description)).toContain("tracking_url");
+      expect(ownText(createCampaignLink?.description)).not.toMatch(/Returns the link id and url\.$/);
+      expect(ownText(listLinks?.description)).toContain("tracking_url");
     } finally {
       await client.close();
       await server.close();
@@ -1772,7 +1689,7 @@ describe("export_events version 2", () => {
   });
 
   it("leaves a call without the new inputs exactly as it was, and adds no cursor block", async () => {
-    const csv = `${productionCsvHeader()}\n"install","i_1","app-1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
+    const csv = `${productionCsvHeader}\n"install","i_1","app-1","verified","exact_single_use","1","2026-08-03T09:14:22.000Z"`;
     const fetchImpl = mockFetch({ status: 200, rawBody: csv, headers: { "Content-Type": "text/csv; charset=utf-8" } });
     const { result, url } = await invokeTool(fetchImpl, "export_events", { app_id: "app-1", from: "2026-08-01", to: "2026-08-08" });
     expect(url).toBe("https://attrikit.io/api/v1/export?appId=app-1&from=2026-08-01&to=2026-08-08");
@@ -1967,9 +1884,42 @@ describe("delivery options on create_integration and update_integration", () => 
   const ok = () => mockFetch({ status: 200, body: { data: { id: "connection-1" } } });
   const createArgs = { network: "meta", account_ref: "act_1", credential: "secret", owners: { install: "attrkit" } };
 
+  it("rejects unknown top-level arguments on all 20 mutating tools before sending any HTTP request", async () => {
+    const fetchImpl = ok();
+    const client = new Client({ name: "strict-write-probe", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = createServer({ apiKey: "sk_test_key", apiUrl: "https://attrikit.io" }, fetchImpl);
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const { tools } = await client.listTools();
+      const mutating = tools.filter((tool) => tool.annotations?.readOnlyHint === false);
+      expect(mutating).toHaveLength(20);
+      const examplesByName = new Map(
+        Object.entries(TOOL_GUIDE).map(([name, guide]) => [name, { ...guide.example }]),
+      );
+      for (const tool of mutating) {
+        const example = examplesByName.get(tool.name);
+        expect(example, `TOOL_GUIDE missing ${tool.name}`).toBeDefined();
+        const result = await client.callTool({ name: tool.name, arguments: { ...example, unexpected_extra_key: "nope" } });
+        expect(result.isError, tool.name).toBe(true);
+        expect(JSON.stringify(result.content), tool.name).toContain("unexpected_extra_key");
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  });
+
+  it("omits the store URL for a pre-launch app (both omitted and empty string)", async () => {
+    const { init: omittedInit } = await invokeTool(ok(), "create_app", { name: "Preview", bundle_id: "com.example.preview", platform: "iOS" });
+    expect(JSON.parse(String(omittedInit?.body))).toEqual({ name: "Preview", bundleId: "com.example.preview", platform: "iOS" });
+    const { init: emptyInit } = await invokeTool(ok(), "create_app", { name: "Preview", bundle_id: "com.example.preview", platform: "iOS", store_url: "" });
+    expect(JSON.parse(String(emptyInit?.body))).toEqual({ name: "Preview", bundleId: "com.example.preview", platform: "iOS" });
+  });
+
   it("creates with the options it is given, in the API's snake_case", async () => {
-    const { init } = await invokeTool(ok(), "create_integration", { ...createArgs, delivery_scope: "attributed", renewal_event: "custom" });
-    expect(JSON.parse(String(init?.body))).toEqual({ ...createArgs, enable: false, delivery_scope: "attributed", renewal_event: "custom" });
+    const { init } = await invokeTool(ok(), "create_integration", { ...createArgs, outbound_mode: "observe_only", delivery_scope: "attributed", renewal_event: "custom" });
+    expect(JSON.parse(String(init?.body))).toEqual({ ...createArgs, enable: false, outbound_mode: "observe_only", delivery_scope: "attributed", renewal_event: "custom" });
   });
 
   it("sends neither option on a create that names neither", async () => {
@@ -1984,6 +1934,8 @@ describe("delivery options on create_integration and update_integration", () => 
       expect(init?.method).toBe("PATCH");
       expect(JSON.parse(String(init?.body))).toEqual(body);
     };
+    await expectPatch({ connection_id: "c-1", action: "set_delivery_options", outbound_mode: "live" },
+      { action: "set_delivery_options", outbound_mode: "live" });
     await expectPatch({ connection_id: "c-1", action: "set_delivery_options", renewal_event: "custom" },
       { action: "set_delivery_options", renewal_event: "custom" });
     await expectPatch({ connection_id: "c-1", action: "set_delivery_options", delivery_scope: "attributed" },
@@ -2009,6 +1961,31 @@ describe("delivery options on create_integration and update_integration", () => 
     ["create_integration", { ...createArgs, delivery_scope_overrides: { MX: "some" } }],
     ["update_integration", { connection_id: "c-1", action: "set_delivery_options", delivery_scope_overrides: { MEX: "all" } }],
   ])("%s refuses a country map the API does not accept, before any request", async (name, args) => {
+    const fetchImpl = ok();
+    expect(ToolText.parse((await invokeTool(fetchImpl, name, args)).result).isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  // app_ids: per-app destination scoping (0117).
+  it("sends app_ids on create_integration and update_integration, null to clear, and omits when absent", async () => {
+    const appA = "01900000-0000-7000-8000-00000000a001";
+    const appB = "01900000-0000-7000-8000-00000000a002";
+    const created = await invokeTool(ok(), "create_integration", { ...createArgs, app_ids: [appA, appB] });
+    expect(JSON.parse(String(created.init?.body))).toEqual({ ...createArgs, enable: false, app_ids: [appA, appB] });
+    const updated = await invokeTool(ok(), "update_integration", { connection_id: "c-1", action: "set_delivery_options", app_ids: [appA] });
+    expect(JSON.parse(String(updated.init?.body))).toEqual({ action: "set_delivery_options", app_ids: [appA] });
+    const cleared = await invokeTool(ok(), "update_integration", { connection_id: "c-1", action: "set_delivery_options", app_ids: null });
+    expect(JSON.parse(String(cleared.init?.body))).toEqual({ action: "set_delivery_options", app_ids: null });
+    const plain = await invokeTool(ok(), "create_integration", createArgs);
+    expect(JSON.parse(String(plain.init?.body))).not.toHaveProperty("app_ids");
+  });
+
+  it.each([
+    ["create_integration", { ...createArgs, app_ids: [] }],
+    ["create_integration", { ...createArgs, app_ids: ["not-a-uuid"] }],
+    ["update_integration", { connection_id: "c-1", action: "set_delivery_options", app_ids: [] }],
+    ["update_integration", { connection_id: "c-1", action: "set_delivery_options", app_ids: ["not-a-uuid"] }],
+  ])("%s refuses invalid app_ids before any request", async (name, args) => {
     const fetchImpl = ok();
     expect(ToolText.parse((await invokeTool(fetchImpl, name, args)).result).isError).toBe(true);
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -2048,6 +2025,10 @@ describe("read tools with explicit windows and paging", () => {
     ["get_spend", { app_id: "a", from: "2026-09-01", cursor: "c", limit: 200 }, "/api/v1/spend?appId=a&from=2026-09-01&cursor=c&limit=200"],
     ["list_campaigns", { app_id: "a", from: "2026-09-01", to: "2026-09-02" }, "/api/v1/reports/campaigns?appId=a&from=2026-09-01&to=2026-09-02"],
     ["list_ads", { app_id: "a", from: "2026-09-01", to: "2026-09-02", cursor: "c", limit: 10 }, "/api/v1/reports/ads?appId=a&from=2026-09-01&to=2026-09-02&cursor=c&limit=10"],
+    ["get_apple_notifications", { app_id: "app/1" }, "/api/v1/apps/app%2F1/apple-notifications"],
+    ["get_meta_dataset_quality", { connection_id: "meta/1", limit: 8 }, "/api/v1/integrations/meta%2F1/dataset-quality?limit=8"],
+    ["get_traffic_integrity", { app_id: "a", campaign_id: "01900000-0000-7000-8000-000000000001", from: "2026-09-01", to: "2026-09-02" }, "/api/v1/reports/traffic-integrity?app_id=a&campaign_id=01900000-0000-7000-8000-000000000001&from=2026-09-01&to=2026-09-02"],
+    ["get_traffic_integrity", { period: "7d" }, "/api/v1/reports/traffic-integrity?period=7d"],
     ["get_attribution_rollup", { app_id: "a", from: "2026-09-01", to: "2026-09-02" }, "/api/v1/reports/overview?appId=a&from=2026-09-01&to=2026-09-02"],
   ] as const)("%s forwards its new inputs", async (name, args, path) => {
     const { url } = await invokeTool(ok(), name, args);
@@ -2142,30 +2123,15 @@ describe("MCP Registry manifest", () => {
   });
 });
 
-// The site tells a reader which Node starts the server, in five places that no build reads from
-// package.json. On 2.0.0 four moved to 22 and llms.txt stayed on 18, with every gate green.
-describe("the Node.js requirement the public copy states", () => {
-  it("is the major engines.node declares, on every surface", () => {
+describe("the documented Node.js requirement", () => {
+  it("matches the minimum supported major", () => {
     const manifest = z.object({ engines: z.object({ node: z.string() }) }).parse(
       JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")),
     );
     const major = /^>=(\d+)$/.exec(manifest.engines.node)?.[1];
     expect(major, manifest.engines.node).toBeDefined();
-    const surfaces: ReadonlyArray<readonly [string, string]> = [
-      ["../README.md", `Install Node.js ${major} or newer.`],
-      ["../../../apps/web/public/llms.txt", `Requires Node.js ${major} or newer.`],
-      ["../../../apps/web/components/marketing/content.ts", `Install Node.js ${major} or newer.`],
-      ["../../../apps/web/app/[locale]/(app)/dashboard/settings/api-keys/mcp-connect-card.tsx", `Node.js ${major}+.`],
-      ["../../../apps/web/components/setup/ai-setup-steps.tsx", `Needs Node.js ${major}+.`],
-    ];
-    for (const [path, sentence] of surfaces) {
-      const text = readFileSync(new URL(path, import.meta.url), "utf8");
-      expect(text, path).toContain(sentence);
-      // The README keeps one line on what 1.x accepted; the site states only the current minimum.
-      if (path === "../README.md") continue;
-      const stated = [...text.matchAll(/Node\.js (\d+)/g)].map((match) => match[1]);
-      expect(new Set(stated), path).toEqual(new Set([major]));
-    }
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    expect(readme).toContain(`Install Node.js ${major} or newer.`);
   });
 });
 
@@ -2191,5 +2157,152 @@ describe("the Dockerfile the Docker MCP Catalog builds", () => {
       "USER node",
       'ENTRYPOINT ["attrkit-mcp"]',
     ]);
+  });
+});
+
+/*
+  What a scope does with a Matched install below the delivery floor changed in the API on 2026-11-13: 'all'
+  sends it as an unattributed install, 'attributed' keeps device_match_confidence_suppressed. And under either
+  scope a Matched install at or above the floor that is tied to another network's click is suppressed with
+  device_match_network_suppressed. The argument an agent reads, and the README, said "every install with
+  measurement consent" for 'all' and named attributed_only_suppressed alone for 'attributed'.
+  Mutants watched red: each of the two added sentences removed from the argument, and from the README.
+  Second round (review of 2026-11-14): both sentences were false for an app whose device_matching_mode is strict,
+  which sends no Matched install under either scope (the API answers device_match_strict_suppressed), and the
+  argument named the integration's scope where the install's country can set another. Mutants watched red: the
+  strict clause removed from the argument and from the README, the country sentence removed from the argument.
+*/
+describe("the delivery_scope argument says what each scope does with a Matched install", () => {
+  it("on both tools that take it, and in the README", async () => {
+    const server = createServer(config, mockFetch({ status: 200, body: { data: [] } }));
+    const client = new Client({ name: "attrkit-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const { tools } = await client.listTools();
+      for (const name of ["create_integration", "update_integration"]) {
+        const scope = listedSchema.parse(tools.find((tool) => tool.name === name)?.inputSchema).properties?.delivery_scope;
+        expect(scope?.description, name).toContain("a Matched install below the delivery floor is sent as an unattributed one, without the ad or click it was matched to.");
+        expect(scope?.description, name).toContain("or with device_match_confidence_suppressed for a Matched install below the floor.");
+        expect(scope?.description, name).toContain("Under both, a Matched install at or above the floor that is tied to another network's click is suppressed with device_match_network_suppressed, and an app whose device_matching_mode is strict sends no Matched install at any confidence, with the reason device_match_strict_suppressed.");
+        expect(scope?.description, name).toContain("An install whose country has an entry in delivery_scope_overrides takes that scope instead.");
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    expect(readme).toContain("A Matched install below the floor is sent as an unattributed one under `all`, without the ad or click it was matched to, and is not sent under `attributed`.");
+    expect(readme).toContain("Under both, a Matched install at or above the floor that is tied to another network's click is not sent, and an app whose `device_matching_mode` is `strict` sends no Matched install at all.");
+  });
+});
+
+// A Gemini review of the MCP surfaces (2026-12-01): each test below fails on the text or code it replaced.
+describe("the setup surfaces an agent reads", () => {
+  const ok = () => mockFetch({ status: 201, body: { data: { id: "c_1" } } });
+  async function listed(name: string) {
+    const server = createServer(config, ok());
+    const client = new Client({ name: "attrkit-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const { tools } = await client.listTools();
+      const tool = tools.find((candidate) => candidate.name === name);
+      if (!tool) throw new Error(`${name} is not listed`);
+      return { description: tool.description ?? "", schema: JSON.stringify(tool.inputSchema), instructions: client.getInstructions() ?? "" };
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+  const integration = { network: "meta", account_ref: "act_1", credential: "{}" } as const;
+
+  it("names the eight owner families the server maps, and keeps the published contract for any other key", async () => {
+    // The keys are the shared EVENT_FAMILIES, on both tools that take owners.
+    for (const name of ["create_integration", "update_integration"]) {
+      const owners = z.object({ properties: z.object({ owners: z.object({ properties: z.record(z.string(), z.unknown()) }) }) })
+        .parse(JSON.parse((await listed(name)).schema)).properties.owners.properties;
+      expect(Object.keys(owners).sort(), name).toEqual([...EVENT_FAMILIES].sort());
+    }
+    const all = Object.fromEntries(EVENT_FAMILIES.map((family) => [family, "attrkit"]));
+    const sent = await invokeTool(ok(), "create_integration", { ...integration, owners: all, enable: true });
+    expect(ToolText.parse(sent.result).isError).toBeFalsy();
+    expect(JSON.parse(String(sent.init?.body))).toMatchObject({ owners: all, enable: true });
+    // Any other key is accepted and forwarded with its owner, as 2.1.0's record schema did (the API keeps the families
+    // it knows): refusing or dropping it would change the published contract and hide a family the API adds later.
+    const other = await invokeTool(ok(), "update_integration", { connection_id: "c_1", action: "enable", owners: { subscriptions: "revenuecat", trial: "revenuecat" } });
+    expect(JSON.parse(String(other.init?.body))).toEqual({ action: "enable", owners: { subscriptions: "revenuecat", trial: "revenuecat" } });
+    // The listed JSON Schema says the same, so a strict client does not refuse such a key either.
+    for (const name of ["create_integration", "update_integration"]) {
+      const owners = z.object({ properties: z.object({ owners: z.object({ additionalProperties: z.object({ enum: z.array(z.string()) }) }) }) })
+        .parse(JSON.parse((await listed(name)).schema)).properties.owners;
+      expect(owners.additionalProperties.enum, name).toEqual(["attrkit", "revenuecat", "customer"]);
+    }
+    // An owner that is not attrkit, revenuecat or customer is refused before any request, on both tools.
+    for (const [name, args] of [["create_integration", { ...integration, owners: { trial: "sdk" } }], ["update_integration", { connection_id: "c_1", action: "enable", owners: { trial: "sdk" } }]] as const) {
+      const refused = await invokeTool(ok(), name, args);
+      expect(ToolText.parse(refused.result).isError, name).toBe(true);
+      expect(refused.url, name).toBeUndefined();
+    }
+  });
+
+  it("tells an agent to enable the integration, after RevenueCat, and to check it delivers", async () => {
+    const { description, instructions } = await listed("create_integration");
+    expect(description).toContain("Pass enable: true with all eight families to start delivery; without it the integration is a draft that sends nothing.");
+    expect(description).toContain("so call configure_revenuecat first");
+    expect(description).toContain("By default one integration covers every app of the workspace; optional app_ids restricts routing to specific workspace apps (or null for all workspace apps).");
+    expect(TOOL_GUIDE.create_integration.example).toMatchObject({ enable: true });
+    expect(Object.keys(TOOL_GUIDE.create_integration.example.owners).sort()).toEqual([...EVENT_FAMILIES].sort());
+    const at = ["configure_revenuecat", "create_integration", "list_event_deliveries"].map((name) => instructions.indexOf(name));
+    expect(at.every((index) => index >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(instructions).toContain("create_integration (enable true, all eight owners)");
+    // The check needs an event sent after the integration exists, and a Meta test build needs a test event code.
+    expect(instructions.indexOf("a fresh event")).toBeGreaterThan(instructions.indexOf("create_integration"));
+    expect(instructions.indexOf("a fresh event")).toBeLessThan(instructions.indexOf("list_event_deliveries"));
+    expect(instructions).toContain("(testEventCode: new Meta ones only, removed once sent)");
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+    const setup = readme.slice(readme.indexOf("On first setup"), readme.indexOf("The server sends the same order"));
+    const order = ["configure_revenuecat", "create_integration", "enable: true", "a fresh event", "list_event_deliveries", "for a Meta integration this setup created, with `testEventCode`", "rotate", "an existing live integration's credential is never rotated"].map((marker) => setup.indexOf(marker));
+    for (const position of order) expect(position).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("documents the credential keys the worker reads, the Meta test event code among them", async () => {
+    const { schema } = await listed("create_integration");
+    for (const key of ["testEventCode", "actionSource", "eventSource"]) {
+      expect(schema, key).toContain(key);
+    }
+    expect(schema).toContain("loginCustomerId");
+    expect(schema).toContain("remove it with update_integration rotate before the campaign runs");
+    const { schema: update } = await listed("update_integration");
+    expect(update).toContain("on an enabled integration changes the owners it is sent");
+  });
+
+  it("never says a link without a network campaign id can never match, and shows the id in the example", async () => {
+    const { schema } = await listed("create_campaign_link");
+    expect(schema).not.toContain("can never match");
+    expect(schema).toContain("matches no spend until update_link_status attaches the id");
+    expect(schema).toContain("The App Store or Google Play URL");
+    expect(schema).toContain("false sends people straight to the store without either");
+    expect(TOOL_GUIDE.create_campaign_link.example).toHaveProperty("network_campaign_id");
+  });
+
+  it("documents currency_code for server events", async () => {
+    const { description, schema } = await listed("send_server_event");
+    expect(schema).toContain("value (major units) with currency and currency_code");
+    expect(description).toContain("whose sender for its family is customer");
+    expect(description).not.toContain("is Your servers.");
+    expect(TOOL_GUIDE.send_server_event.example.properties).toMatchObject({ currency: "USD", currency_code: "USD" });
+  });
+
+  it("states the default window each report reads, as the API applies it, and sends none of its own", async () => {
+    // The tool adds no period when it is omitted, so the API's default is the one that applies.
+    for (const name of ["list_campaigns", "get_campaign_decision"]) {
+      const { url } = await invokeTool(mockFetch({ status: 200, body: { data: [] } }), name, {});
+      expect(new URL(url!).searchParams.has("period"), name).toBe(false);
+    }
+    expect((await listed("list_campaigns")).schema).toContain("Omitted, the API uses 30d.");
+    expect((await listed("get_campaign_decision")).schema).toContain("Omitted, the API uses all.");
   });
 });

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Builds attrikit.mcpb, the MCP Bundle (Claude Desktop extension format, formerly DXT) of the stdio server.
 //
-//   bun run mcp:bundle                                    from the repo root; writes packages/mcp/attrikit.mcpb
-//   node packages/mcp/scripts/build-mcpb.mjs --out <file>
+//   node scripts/build-mcpb.mjs                 writes attrikit.mcpb
+//   node scripts/build-mcpb.mjs --out <file>
 //
 // The bundle runs the file npm ships. It builds dist/cli.js with the package's own `build` script, stages it as
 // server/cli.js beside a package.json naming the package's runtime dependencies, installs those with Bun
