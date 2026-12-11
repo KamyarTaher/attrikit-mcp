@@ -1,5 +1,7 @@
 # AttriKit MCP server (`@attrkit/mcp`)
 
+[![KamyarTaher/attrikit-mcp MCP server](https://glama.ai/mcp/servers/KamyarTaher/attrikit-mcp/badges/score.svg)](https://glama.ai/mcp/servers/KamyarTaher/attrikit-mcp)
+
 Run [AttriKit](https://attrikit.io) from your AI agent: create iOS and Android apps and campaign links, import
 or pull ad spend, read each campaign's scale, cut or hold call, and export installs and events. AttriKit is
 web-to-app attribution for apps that buy ads, and this stdio [MCP](https://modelcontextprotocol.io) server is a
