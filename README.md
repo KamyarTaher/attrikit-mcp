@@ -2,6 +2,8 @@
 
 [![KamyarTaher/attrikit-mcp MCP server](https://glama.ai/mcp/servers/KamyarTaher/attrikit-mcp/badges/score.svg)](https://glama.ai/mcp/servers/KamyarTaher/attrikit-mcp)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-kamyartaher-attrikit-mcp-d6a43648/badge.svg)](https://www.tensorblock.co/mcp/servers/github-kamyartaher-attrikit-mcp-d6a43648)
+
 Run [AttriKit](https://attrikit.io) from your AI agent: create iOS and Android apps and campaign links, import
 or pull ad spend, read each campaign's scale, cut or hold call, and export installs and events. AttriKit is
 web-to-app attribution for apps that buy ads, and this stdio [MCP](https://modelcontextprotocol.io) server is a
