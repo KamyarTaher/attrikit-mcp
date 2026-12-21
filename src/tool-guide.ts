@@ -199,7 +199,7 @@ export const TOOL_GUIDE = {
     example: {},
   },
   create_integration: {
-    use: "to connect an ad network so AttriKit can send it events and pull its spend, after configure_revenuecat when the app uses RevenueCat (or once Apple App Store Server Notifications v2 already reach AttriKit), with enable true. For Meta web-redirect campaigns, keep ad set pixel_id and custom_event_type aligned with AttriKit's forwarded web events, and avoid cold Sales campaigns on Purchase with zero prior purchases (start on ViewContent on Sales, or Lead on Leads). When managing many Meta objects via the Graph API, batching (POST / with batch=[...]) saves round trips but each call still counts toward rate limits; on code 17 / subcode 2446079, back off per the X-Business-Use-Case-Usage header. " + MIGRATION_GUIDANCE,
+    use: "to connect an ad network so AttriKit can send it events and pull its spend, after configure_revenuecat when the app uses RevenueCat (or once Apple App Store Server Notifications v2 already reach AttriKit), with enable true. For Meta web-redirect campaigns, keep ad set pixel_id and custom_event_type aligned with AttriKit's forwarded web events, and avoid cold Sales campaigns on Purchase with zero prior purchases (start on ViewContent on Sales, or Lead on Leads). When iOS apps (Apple Server Notifications v2 or RevenueCat) and Android apps (direct Play Billing SDK) share a workspace, split them into separate connections with disjoint app_ids so revenuecat ownership never suppresses Android SDK purchases and attrkit ownership never suppresses iOS server renewals/refunds. When managing many Meta objects via the Graph API, batching (POST / with batch=[...]) saves round trips but each call still counts toward rate limits; on code 17 / subcode 2446079, back off per the X-Business-Use-Case-Usage header. " + MIGRATION_GUIDANCE,
     avoid: "an existing connection (update_integration); ask the user for the credential, never invent one. Choose owners per family as the description says, never the example's: an app that reports subscriptions only through RevenueCat, or through Apple App Store Server Notifications v2 that already reach AttriKit, needs revenuecat for trial, subscription, purchase and refund. Only for an app relying on Apple App Store Server Notifications v2 without RevenueCat, keep them on attrkit until those notifications arrive.",
     example: {
       network: "meta",
@@ -251,8 +251,8 @@ export const TOOL_GUIDE = {
     example: { app_id: APP, from: "2026-11-01", to: "2026-11-07", version: 2, format: "ndjson", limit: 1000 },
   },
   send_server_event: {
-    use: "from a backend, to report an event for a user your app identified with AttriKit.setUserID.",
-    avoid: "events the SDK already sends, or a user with no install (a 404 customer_user_not_found). Give each event a new event_id, never the example's: a repeated id is dropped as a duplicate. Set occurred_at to when the event happened, never the example's. Set consent to what the user actually gave, never the example's.",
+    use: "from a backend, to report an analytics or ad-network delivery event for a user your app identified with AttriKit.setUserID (reaches destinations whose family sender is customer).",
+    avoid: "events the SDK already sends, financial ledger revenue (Overview revenue and ROAS come only from RevenueCat or Apple App Store Server Notifications v2, never from send_server_event), or a user with no install (a 404 customer_user_not_found). Give each event a new event_id, never the example's: a repeated id is dropped as a duplicate. Set occurred_at to when the event happened, never the example's. Set consent to what the user actually gave, never the example's.",
     example: {
       app_id: APP,
       customer_user_id: "user_8841",

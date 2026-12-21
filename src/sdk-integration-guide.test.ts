@@ -155,6 +155,7 @@ describe("the guide's rules", () => {
       "consent-att-after-onboarding",
       "consent-tracking-yes",
       "purchase-events",
+      "sdk-purchase-not-revenue",
       "event-properties",
       "storekit-consumables",
       "storekit-filters",
@@ -162,6 +163,7 @@ describe("the guide's rules", () => {
       "paywall-viewed",
       "identity",
       "destination-owners",
+      "mixed-platform-destination-owners",
       "google-eu-consent",
       "meta-objective-and-event",
       "meta-spend-and-api-ops",
@@ -240,7 +242,7 @@ describe("the guide's rules", () => {
     // Keys: a purchase by its transaction id, a subscription start by its originalID.
     expect(report).toContain('let key = event == "purchase" ? "purchase:\\(transaction.id)" : "\\(event):\\(transaction.originalID)"');
     // What each property is: never a computed or invented amount.
-    expect(collapse(report)).toContain('var properties: [String: AttriKitValue] = ["product_id": .string(transaction.productID)] if let price = transaction.price, let currency = transaction.currency?.identifier { properties["value"] = .number(NSDecimalNumber(decimal: price).doubleValue) properties["currency"] = .string(currency) properties["currency_code"] = .string(currency) }');
+    expect(collapse(report)).toContain('var properties: [String: AttriKitValue] = ["product_id": .string(transaction.productID)] if let price = transaction.price, let currency = transaction.currency?.identifier { properties["value"] = .number(Double(price.description) ?? NSDecimalNumber(decimal: price).doubleValue) properties["currency"] = .string(currency) properties["currency_code"] = .string(currency) }');
     // The first-run time is written once, and the grace only reaches back a few minutes.
     expect(collapse(code)).toContain("nonisolated static func recordFirstRun() { if UserDefaults.standard.object(forKey: firstRunKey) == nil { UserDefaults.standard.set(Date(), forKey: firstRunKey) } }");
     // A missed recordFirstRun() at launch never drops every purchase: the reporter records the first run on first use.

@@ -600,7 +600,7 @@ export const TOOL_NAMES = [
 
 export type ToolName = (typeof TOOL_NAMES)[number];
 
-export const SERVER_VERSION = "2.3.0";
+export const SERVER_VERSION = "2.4.0";
 // The identity every listing shows. server.json and manifest.json repeat the title and the
 // description, and index.test.ts holds the three equal.
 export const SERVER_NAME = "attrkit";
@@ -613,7 +613,7 @@ const SERVER_ICONS = [
 ];
 /** Returned at initialize; clients put it in the model's context, so it stays short. */
 export const SERVER_INSTRUCTIONS = [
-  "AttriKit is web-to-app attribution. Setup: whoami, list_apps, create_app if missing, get_publishable_key, get_sdk_integration_guide (ios or android) before wiring, list_recent_events, create_campaign_link, configure_revenuecat if used.",
+  "AttriKit is web-to-app attribution. Setup: whoami, list_apps, create_app if missing, get_publishable_key, get_sdk_integration_guide (ios or android) before wiring, list_recent_events, create_campaign_link (when a store URL exists), configure_revenuecat if used.",
   "Before Meta/TikTok: check create_integration has outbound_mode (else upgrade @attrkit/mcp to 2.3.0+), check MMP deps and ask if another sender runs. If yes/unsure, use enable=false and outbound_mode=observe_only, verify via list_integrations, then enable (drafts: set_delivery_options first); else create_integration (enable true, all eight owners). Switch to live via update_integration once the old sender stops.",
   "Check a fresh event with list_event_deliveries (testEventCode: new Meta ones only, removed once sent). Keys may be read-only or limited to one app. Page with cursor. Retry writes with idempotency_key. Report get_campaign_decision verbatim, then list_campaigns.",
 ].join(" ");
@@ -1595,7 +1595,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "List ad-network integrations",
-      description: "List redacted ad-network connections and their readiness.",
+      description: "List redacted ad-network connections and their readiness. Inspect any warnings array returned on a connection for mixed app_ids purchase sources or suppressed event owners.",
       inputSchema: {},
     },
     async () => toToolResult(await call("/api/v1/integrations")),
@@ -1606,7 +1606,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       title: "Create an ad-network integration",
-      description: "Store encrypted network credentials and choose, for each of the eight event families (install, session, trial, subscription, purchase, refund, paywall, business), which source's copy AttriKit forwards to the network. AttriKit always does the sending; the owner only picks the copy. attrkit = the events your app reports through the AttriKit SDK (the RevenueCat copy of that family is dropped). revenuecat = the events AttriKit received from your RevenueCat webhook (the SDK copy is dropped); RevenueCat itself sends nothing to the network. customer = events your own servers post to AttriKit. If your app reports subscriptions only through RevenueCat, set trial, subscription, purchase and refund to revenuecat, or none of them reach the network, so call configure_revenuecat first. Pass enable: true with all eight families to start delivery; without it the integration is a draft that sends nothing. By default one integration covers every app of the workspace; optional app_ids restricts routing to specific workspace apps (or null for all workspace apps). For Meta and TikTok, delivery_scope and renewal_event are optional; left out, the integration sends every install's events and renewals as Purchase. After enabling, list_event_deliveries shows whether events were sent.",
+      description: "Store encrypted network credentials and choose, for each of the eight event families (install, session, trial, subscription, purchase, refund, paywall, business), which source's copy AttriKit forwards to the network. AttriKit always does the sending; the owner only picks the copy. attrkit = the events your app reports through the AttriKit SDK (the RevenueCat copy of that family is dropped). revenuecat = the events AttriKit received from your RevenueCat webhook (the SDK copy is dropped); RevenueCat itself sends nothing to the network. customer = events your own servers post to AttriKit. If your app reports subscriptions only through RevenueCat, set trial, subscription, purchase and refund to revenuecat, or none of them reach the network, so call configure_revenuecat first. Pass enable: true with all eight families to enable the connection; for Meta and TikTok, outbound delivery starts only when outbound_mode is live (default), while outbound_mode: observe_only keeps scheduled spend reads running and suppresses outbound conversions (without replaying them when later switched to live). Without enable: true the integration is a draft that sends nothing. By default one integration covers every app of the workspace; optional app_ids restricts routing to specific workspace apps (or null for all workspace apps). For Meta and TikTok, delivery_scope and renewal_event are optional; left out, the integration sends every install's events and renewals as Purchase. Check any warnings array in the response for mixed app scopes or suppressed senders. After enabling, list_event_deliveries shows whether events were sent.",
       inputSchema: {
         network: z.enum(["meta", "google", "tiktok"]).describe("The ad network: meta, google or tiktok."),
         account_ref: z.string().min(1)
@@ -1615,7 +1615,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
           .describe("The network credential, a JSON object written as a string. Meta: pixelId (the ID of a Web dataset in Events Manager) and accessToken; optional testEventCode (events then show in the dataset's Test events tab, and a Sandbox or TestFlight install's events are sent; remove it with update_integration rotate before the campaign runs), currency (the ad account's, for spend), and actionSource (website by default; app only for a dataset linked to a Meta app). Google: linkId (conversions), accessToken and developerToken (spend), optional loginCustomerId under a manager account. TikTok: eventSourceId (your Pixel code) and accessToken; optional eventSource (web by default; app only for an allowlisted account, with the TikTok App ID as eventSourceId) and currency. Every key: https://attrikit.io/en/docs/integrations/meta and the TikTok and Google pages beside it. Stored encrypted and never returned."),
         owners: ownersSchema.describe("For each event family, whose copy is forwarded: attrkit, revenuecat or customer (see the tool description). Enabling a destination requires ALL eight families to be present, or the API rejects the call."),
         enable: z.boolean().optional()
-          .describe("Pass true: it starts delivery at once, which needs all eight families in owners. false, the default when omitted, saves a draft that sends nothing until update_integration enable."),
+          .describe("Pass true to enable the connection immediately (needs all eight families in owners). For Meta and TikTok, outbound delivery starts only when outbound_mode is live (default); with outbound_mode: observe_only, enabling keeps scheduled spend reads running and suppresses outbound conversions (with no replay when later switched to live). false, the default when omitted, saves a draft that sends nothing until update_integration enable."),
         outbound_mode: outboundModeSchema,
         delivery_scope: deliveryScopeSchema,
         delivery_scope_overrides: deliveryScopeOverridesSchema,
@@ -1646,11 +1646,11 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       title: "Update an ad-network integration",
-      description: "Rotate credentials or enable/disable an integration. set_delivery_options changes outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids or any of them in any status, without touching its credential or status; give at least one (delivery_scope, delivery_scope_overrides and renewal_event apply to Meta and TikTok; app_ids applies to Meta, TikTok and Google).",
+      description: "Rotate credentials or enable/disable an integration. set_delivery_options changes outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids or any of them in any status, without touching its credential or status; give at least one (delivery_scope, delivery_scope_overrides and renewal_event apply to Meta and TikTok; app_ids applies to Meta, TikTok and Google). Check any warnings array returned on enable or set_delivery_options for mixed app scopes or suppressed senders.",
       inputSchema: {
         connection_id: z.string().describe("The integration id, as returned by list_integrations."),
         action: z.enum(["rotate", "disable", "enable", "set_delivery_options"])
-          .describe("rotate replaces the credential (send credential), for example to remove a Meta testEventCode. disable stops delivery. enable starts it, once every one of the eight event families has a sender, and on an enabled integration changes the owners it is sent. set_delivery_options changes outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids or any of them."),
+          .describe("rotate replaces the credential (send credential), for example to remove a Meta testEventCode. disable stops delivery. enable activates the connection once every one of the eight event families has a sender (for Meta and TikTok, a draft saved with outbound_mode: observe_only stays in Observe only when enabled until set_delivery_options switches outbound_mode to live without replaying suppressed conversions), and on an enabled integration changes the owners it is sent. set_delivery_options changes outbound_mode, delivery_scope, delivery_scope_overrides, renewal_event, app_ids or any of them."),
         credential: z.string().optional()
           .describe("The new credential for rotate, in create_integration's format: a JSON object written as a string. Stored encrypted and never returned."),
         owners: ownersSchema.optional()
@@ -1844,7 +1844,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
       // is overwritten or removed. Replaying an event_id is safe (the API answers status duplicate).
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "Report an event from your backend",
-      description: "Report an event for one of your users from your own backend, by the customer_user_id your app passed to AttriKit.setUserID; no device installation id is needed. The event is attached to the install that id resolves to and reaches the destinations whose sender for its family is customer (Your servers in the dashboard). Requires a write-scoped API key. Answers status accepted, duplicate (this event_id was already stored) or suppressed (consent.measurement is not granted, so nothing was collected), with the install_epoch_id it resolved to. 404 customer_user_not_found means no install identified with this id.",
+      description: "Report an analytics or ad-network delivery event for one of your users from your own backend, by the customer_user_id your app passed to AttriKit.setUserID; no device installation id is needed. The event is attached to the install that id resolves to and reaches the destinations whose sender for its family is customer (Your servers in the dashboard). It does not write financial ledger revenue (Overview revenue and ROAS come from RevenueCat or Apple App Store Server Notifications v2). Requires a write-scoped API key. Answers status accepted, duplicate (this event_id was already stored) or suppressed (consent.measurement is not granted, so nothing was collected), with the install_epoch_id it resolved to. 404 customer_user_not_found means no install identified with this id.",
       inputSchema: {
         app_id: requiredAppIdSchema,
         customer_user_id: z.string().min(1).max(256).describe("The opaque id your app passed to AttriKit.setUserID. Refused when it looks like an email address or phone number. Hashed on arrival, never stored."),
@@ -1867,7 +1867,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
           }).strict().optional().describe("Optional. The user's answers to Google's EU consent questions, sent to Google with this event. A value left out is derived from tracking; an unknown key is refused, as the API refuses it."),
         }).describe("The per-event consent SDK events carry. An event whose measurement is not granted is not collected."),
         properties: z.record(z.string(), z.union([z.string().max(1_024), z.number(), z.boolean(), z.null()])).optional()
-          .describe("Scalar values only, at most 64 keys. Revenue is value (major units) with currency and currency_code, both the same ISO 4217 code: Meta and TikTok read currency, Google reads only currency_code. Send price_minor_units only when it comes from your billing system, never scaled on a device."),
+          .describe("Scalar values only, at most 64 keys. Revenue is value (major units) with currency and currency_code, both the same ISO 4217 code (Meta and TikTok read currency; Google reads currency_code first and falls back to valid ISO 4217 currency when value is present). Send price_minor_units only when it comes from your billing system, never scaled on a device."),
         idempotency_key: idempotencyKeySchema,
       },
     },

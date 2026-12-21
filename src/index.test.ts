@@ -2248,7 +2248,8 @@ describe("the setup surfaces an agent reads", () => {
 
   it("tells an agent to enable the integration, after RevenueCat, and to check it delivers", async () => {
     const { description, instructions } = await listed("create_integration");
-    expect(description).toContain("Pass enable: true with all eight families to start delivery; without it the integration is a draft that sends nothing.");
+    expect(description).toContain("Pass enable: true with all eight families to enable the connection;");
+    expect(description).toContain("Without enable: true the integration is a draft that sends nothing.");
     expect(description).toContain("so call configure_revenuecat first");
     expect(description).toContain("By default one integration covers every app of the workspace; optional app_ids restricts routing to specific workspace apps (or null for all workspace apps).");
     expect(TOOL_GUIDE.create_integration.example).toMatchObject({ enable: true });

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.0
+
+### Minor Changes
+
+- 2b35441: Clarify SDK purchase events vs verified Overview ledger revenue, add `sdk-purchase-not-revenue`, `mixed-platform-destination-owners`, and `post_setup_checks` to both iOS and Android integration guides, harden the Android `PlayPurchaseReporter` snippet (launch first-run cutoff, SHA-256 token ledger with legacy migration, backup exclusion, nullable `priceMajor`), and surface `warnings` in `list_integrations`, `create_integration`, and `update_integration` descriptions.
+
+### Patch Changes
+
+- Align server initialization instructions and `create_integration` / `update_integration` descriptions with `Observe only` migrations (distinguishing an enabled `Observe only` connection from live conversion delivery, and noting that `create_campaign_link` requires a `store_url` on the app). Descriptions and instructions only: all 43 tools, inputs, scopes and requests are unchanged.
+
 ## 2.3.0
 
 ### Minor Changes

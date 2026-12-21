@@ -46,6 +46,8 @@ type BaseSdkIntegrationGuide = {
     sdk_owns_everything: { [family: string]: string };
     revenuecat_reports_subscriptions: { [family: string]: string };
   };
+  /** Explicit end-to-end checks to confirm before calling the integration done. */
+  post_setup_checks: string[];
   not_covered: string[];
 };
 
@@ -128,9 +130,9 @@ actor PurchaseReporter {
         guard !ledger.contains(key), let attriKitEvent = try? AttriKitEvent(event) else { return }
         var properties: [String: AttriKitValue] = ["product_id": .string(transaction.productID)] // a run of 8 or more digits refuses the event: rule event-properties
         if let price = transaction.price, let currency = transaction.currency?.identifier {
-            properties["value"] = .number(NSDecimalNumber(decimal: price).doubleValue)
+            properties["value"] = .number(Double(price.description) ?? NSDecimalNumber(decimal: price).doubleValue)
             properties["currency"] = .string(currency)
-            properties["currency_code"] = .string(currency) // the key Google reads; Meta and TikTok read currency
+            properties["currency_code"] = .string(currency) // keep both keys for Meta, TikTok and Google compatibility
         } // a missing price or currency is left out, never sent as 0 or an empty code
         AttriKit.track(attriKitEvent, properties: properties)
         ledger.insert(key) // recorded only once the event is handed to track, and persisted
@@ -219,8 +221,14 @@ export const IOS_SDK_INTEGRATION_GUIDE: IosSdkIntegrationGuide = {
     {
       id: "purchase-events",
       rule: "Report each StoreKit transaction that matches an event's send_when as one event from the events list, and never an auto-renewal (a later renewal of a subscription already reported): it is not subscription_started. The one renewal that is reported is the first paid renewal after a free trial you reported as trial_started: StoreKit gives that conversion transaction reason .renewal, and it is subscription_started. Send it with value (decimal, major units), currency (upper-case ISO 4217), currency_code (the same code) and product_id. Take value straight from the transaction's Decimal price. Never send price_minor_units computed on the device.",
-      why: "subscription_started reaches Meta and TikTok as Subscribe, a new subscriber; a renewal reported under it counts one subscriber again every period and inflates what bidding optimises on. The adapters pass a value you send through unchanged and derive one from price_minor_units only when value is absent, dividing by the ISO 4217 exponent. A device that scales by NumberFormatter's fraction digits gets 0 digits for HUF, IDR, COP and PKR where ISO 4217 says 2 (and 3 for IQD), so the amount arrives 100 times too low. On a web connection (the default) a purchase without a valid value and currency reaches Meta and TikTok as a custom event named purchase, not as Purchase, and value-based bidding gets nothing; an app connection (Meta actionSource app, TikTok eventSource app) always sends it as purchase. Google reads the currency of a value only from currency_code (it never reads currency), so a value sent with currency alone reaches Google with no currency_code. The SKAdNetwork conversion schema, if configured, also reads value and currency and ignores a currency other than its own.",
-      basis: "AttriKit's server delivery to Meta, TikTok and Google: a value is passed through, a price_minor_units is divided by the ISO 4217 exponent, Purchase needs a valid value and currency, Google reads currency_code (https://attrikit.io/en/docs/integrations/meta and the TikTok and Google pages); attrikit-ios Sources/AttriKitCore/ConversionValues.swift",
+      why: "subscription_started reaches Meta and TikTok as Subscribe, a new subscriber; a renewal reported under it counts one subscriber again every period and inflates what bidding optimises on. The adapters pass a value you send through unchanged and derive one from price_minor_units only when value is absent, dividing by the ISO 4217 exponent. A device that scales by NumberFormatter's fraction digits gets 0 digits for HUF, IDR, COP and PKR where ISO 4217 says 2 (and 3 for IQD), so the amount arrives 100 times too low. On a web connection (the default) a purchase without a valid value and currency reaches Meta and TikTok as a custom event named purchase, not as Purchase, and value-based bidding gets nothing; an app connection (Meta actionSource app, TikTok eventSource app) always sends it as purchase. Send currency_code alongside currency for Google compatibility (AttriKit's Google adapter reads currency_code first and falls back to a valid ISO 4217 currency when value is present). The SKAdNetwork conversion schema, if configured, also reads value and currency and ignores a currency other than its own.",
+      basis: "AttriKit's server delivery to Meta, TikTok and Google: a value is passed through, a price_minor_units is divided by the ISO 4217 exponent, Purchase needs a valid value and currency, and Google reads currency_code with fallback to ISO 4217 currency (https://attrikit.io/en/docs/integrations/meta and the TikTok and Google pages); attrikit-ios Sources/AttriKitCore/ConversionValues.swift",
+    },
+    {
+      id: "sdk-purchase-not-revenue",
+      rule: "Treat SDK trial_started, subscription_started and purchase events (and send_server_event calls) as ad-network and funnel signals only: they never write financial ledger revenue (Overview revenue, campaign ROAS, payback or decisions). On iOS, connect RevenueCat or Apple App Store Server Notifications v2 (https://attrikit.io/v1/webhooks/apple-notifications) for verified ledger revenue. On Android, connect RevenueCat for verified ledger revenue: direct Google Play Billing SDK events feed Live events and ad networks, not Overview revenue or ROAS.",
+      why: "AttriKit books financial revenue only from store-verified provider feeds (RevenueCat webhooks or signed Apple App Store Server Notifications v2) so client-tampered, test or refunded transactions never corrupt ROAS or payback. An integration that wires SDK purchase events alone will show events in Live events and forward conversions to connected ad networks while Overview revenue remains 0.",
+      basis: "https://attrikit.io/en/docs/apple-signals#server-notifications and https://attrikit.io/en/docs/integrations/revenuecat",
     },
     {
       id: "event-properties",
@@ -254,8 +262,8 @@ export const IOS_SDK_INTEGRATION_GUIDE: IosSdkIntegrationGuide = {
     },
     {
       id: "identity",
-      rule: "Call AttriKit.setUserID with the app's own opaque user id as soon as it has one: with RevenueCat, AttriKit.setUserID(Purchases.shared.appUserID). Call AttriKit.setFunnelIdentity(email:phone:) each time the app learns the user's email or phone (sign-up, log-in, checkout), after start as well.",
-      why: "The user id is the join key: a RevenueCat webhook whose app_user_id equals it is joined to the install, and send_server_event and lookup_customer_attribution find the install by it (404 customer_user_not_found without it). An id holding @ is refused, so never pass an email. The SDK hashes the email and phone and sends the hashes to the server, a later identify after start; Meta and TikTok match on them. Setting a funnel identity adds the Email Address and Phone Number rows to the app's App Privacy answers.",
+      rule: "Call AttriKit.setUserID with the app's own opaque user id as soon as it has one: with RevenueCat, AttriKit.setUserID(Purchases.shared.appUserID) (never overwrite it with a separate UUID); with Apple App Store Server Notifications v2 without RevenueCat, pass either AttriKit.installID() or your app's stable user UUID as appAccountToken on product.purchase() and, when using your own UUID, call AttriKit.setUserID with that UUID at launch (setUserID enqueues asynchronously, so calling it at launch gives the join time to reach the server before any purchase). Call AttriKit.setFunnelIdentity(email:phone:) each time the app learns the user's email or phone (sign-up, log-in, checkout), after start as well.",
+      why: "The user id is the join key: a RevenueCat webhook whose app_user_id equals it, or an Apple Server Notification v2 whose appAccountToken equals it, is joined to the install, and send_server_event and lookup_customer_attribution find the install by it (404 customer_user_not_found without it). If a purchase finishes before setUserID runs, Apple's immediate notification waits as unmatched store revenue until the app identifies. An id holding @ is refused, so never pass an email. The SDK hashes the email and phone and sends the hashes to the server, a later identify after start; Meta and TikTok match on them. Setting a funnel identity adds the Email Address and Phone Number rows to the app's App Privacy answers.",
       basis: "attrikit-ios README (Custom events, user identity and attribution results; first-party funnel identity; What your app must declare); attrikit-ios Sources/AttriKitCore/AttriKit.swift setUserID and setFunnelIdentity; send_server_event and lookup_customer_attribution of this server",
     },
     {
@@ -263,6 +271,12 @@ export const IOS_SDK_INTEGRATION_GUIDE: IosSdkIntegrationGuide = {
       rule: MIGRATION_GUIDANCE + " Call list_integrations first. By default one integration covers every app of the workspace (unless scoped with app_ids), so never recreate an already-connected network or modify an existing live integration's credential. Never rotate an existing live integration's credential. Stop and tell the user when an existing integration's owners conflict with this app in either direction (trial, subscription, purchase and refund on revenuecat while this app reports purchases through the SDK, or on attrkit while it leaves them to RevenueCat); note that changing an unscoped integration's owners affects other workspace apps too (or scope new integrations with app_ids). Ask before enabling an existing draft or disabled integration. Create each new destination with create_integration (see create_integration_owners) giving all eight event families to attrkit, except trial, subscription, purchase and refund which go to revenuecat whenever the app uses RevenueCat, or on iOS sends App Store Server Notifications v2 that already reach AttriKit (see apple-server-notifications) (check list_apps + get_revenuecat on other workspace apps first and use get_apple_notifications for each iOS app to check receiving_production; scope with app_ids or ask if another app reports purchases the other way: through the SDK when they go to revenuecat, through RevenueCat when they go to attrkit). Leave delivery_scope at its default, all, never attributed, and pass enable: true, which needs all eight families. In Observe only, expect no outbound sends. For a live destination, to check delivery, open a paywall (paywall_viewed) and read list_event_deliveries; add a testEventCode only to a Meta integration this setup created (never relax purchase filters to test): sent confirms delivery, while on a network without testEventCode (including an existing live Meta integration), suppressed with test_click_without_test_code (test URL install) or test_traffic_without_test_code (iOS Sandbox/TestFlight) confirms the wiring works. Before finishing (whether sent appeared or not), remove testEventCode from any Meta integration created in this setup via update_integration action rotate, re-sending the full credential without testEventCode (rotate replaces the entire credential and never returns it).",
       why: "The family owner picks whose copy of an event is forwarded and drops the other, so an owner that never sends the event delivers nothing; RevenueCat-owned families drop the SDK copy, which also means the StoreKit rules above do not apply to them. delivery_scope all sends the events of every install with measurement consent, organic ones included, while attributed suppresses every install AttriKit cannot tie to that network, so those conversions never reach it.",
       basis: "create_integration and update_integration descriptions of this server",
+    },
+    {
+      id: "mixed-platform-destination-owners",
+      rule: "Never share one ad-network integration across apps that use different purchase senders (for example, an iOS app sending Apple App Store Server Notifications v2 and an Android app reporting direct Play Billing SDK events). Create separate integrations scoped with disjoint app_ids on the same ad account: give the iOS connection revenuecat ownership for trial, subscription, purchase and refund once production Apple notifications are confirmed, and keep the direct Play Billing Android connection on attrkit for all eight families until it uses RevenueCat.",
+      why: "Ownership is per destination connection, not per app. On a shared iOS + Android connection, setting trial, subscription, purchase and refund to revenuecat silently suppresses every Android SDK purchase, while leaving them on attrkit silently suppresses iOS background renewals, trial conversions and refunds reported by Apple Server Notifications v2.",
+      basis: "create_integration app_ids scoping and Event senders ownership rules (https://attrikit.io/en/docs/apple-signals#server-notifications)",
     },
     {
       id: "google-eu-consent",
@@ -284,7 +298,7 @@ export const IOS_SDK_INTEGRATION_GUIDE: IosSdkIntegrationGuide = {
     },
     {
       id: "apple-server-notifications",
-      rule: "For iOS apps selling through StoreKit without RevenueCat, connect Apple App Store Server Notifications v2 to https://attrikit.io/v1/webhooks/apple-notifications in App Store Connect for both Production and Sandbox (or relay Apple-signed v2 payloads from your backend), and pass AttriKit.installID() (or the same UUID passed to AttriKit.setUserID) as appAccountToken on product.purchase(). Verify receiving_production with get_apple_notifications. Once Apple's notifications reach AttriKit, assign trial, subscription, purchase and refund to revenuecat on each ad destination (as destination-owners says) so those server-side revenue events forward once; until then keep them on attrkit, since revenuecat owners drop the SDK's purchase events.",
+      rule: "For iOS apps selling through StoreKit without RevenueCat, connect Apple App Store Server Notifications v2 to https://attrikit.io/v1/webhooks/apple-notifications in App Store Connect for both Production and Sandbox (or relay Apple-signed v2 payloads from your backend with durable retries), and pass AttriKit.installID() (or a stable app UUID passed to AttriKit.setUserID at launch, since setUserID enqueues asynchronously) as appAccountToken on product.purchase(). Verify receiving_production with get_apple_notifications. Once Apple's notifications reach AttriKit, assign trial, subscription, purchase and refund to revenuecat on each iOS-scoped ad destination (as destination-owners and mixed-platform-destination-owners say) so those server-side revenue events forward once; until then keep them on attrkit, since revenuecat owners drop the SDK's purchase events.",
       why: "Users who subscribed before the AttriKit SDK shipped, or who renew silently in the background without reopening the app, never emit client-side SDK purchase events. App Store Server Notifications v2 lets Apple report purchases, trial conversions, renewals and refunds directly to AttriKit (verified against Apple's root certificates by signed bundle ID, with no secret to enter). Pre-SDK and unjoined store revenue appears accurately on Overview as unmatched store revenue without distorting campaign ROAS, and App Store notifications share the revenuecat sender slot so ad networks receive each conversion once.",
       basis: "https://attrikit.io/en/docs/apple-signals#server-notifications and attrikit-ios README (App Store Server Notifications v2)",
     },
@@ -330,6 +344,14 @@ export const IOS_SDK_INTEGRATION_GUIDE: IosSdkIntegrationGuide = {
     sdk_owns_everything: OWNERS_ALL_SDK,
     revenuecat_reports_subscriptions: OWNERS_REVENUECAT,
   },
+  post_setup_checks: [
+    "Launch consent uses ATTrackingManager.trackingAuthorizationStatus == .authorized (not advertisingIdentifier) after touching AttriKitTracking.vendorIdentifier, and preserves any in-app opt-out under .revoked.",
+    "For StoreKit-direct apps (without RevenueCat): every reported purchase, subscription_started and trial_started carries product_id, value, currency and currency_code; consumables are reported from both Product.purchase() and Transaction.updates through the persisted ledger before transaction.finish().",
+    "For RevenueCat apps: RevenueCat webhook is configured via configure_revenuecat, AttriKit.setUserID(Purchases.shared.appUserID) runs (never overwritten by another UUID), and StoreKit purchase reporting is omitted.",
+    "For Apple-only StoreKit 2 apps (without RevenueCat): Apple App Store Server Notifications v2 are verified with get_apple_notifications, and product.purchase() passes either AttriKit.installID() or an app UUID sent to AttriKit.setUserID at launch as appAccountToken (remember setUserID enqueues asynchronously).",
+    "Destination event owners match every app in each connection's app_ids scope (split iOS server-verified apps from Android direct Play Billing apps into separate connections).",
+    "list_event_deliveries confirms delivery (or expected test suppression), any setup testEventCode is removed via update_integration rotate, and App Store Connect App Privacy answers are published to match PrivacyInfo.xcprivacy.",
+  ],
   not_covered: [
     "Renewals and refunds: the client-side SDK steps above send neither subscription_renewed nor refund. Each event family has one sender, so with subscription and refund owned by attrkit a copy from RevenueCat or your server is dropped; an app that wants renewals, refunds and pre-SDK cohorts measured connects RevenueCat or Apple App Store Server Notifications v2 (https://attrikit.io/v1/webhooks/apple-notifications, see rule apple-server-notifications) and, once those events reach AttriKit, assigns trial, subscription, purchase and refund to revenuecat.",
   ],
@@ -353,34 +375,67 @@ class App : Application() {
             else -> ConsentState.MEASUREMENT_GRANTED
         }
         AttriKit.start(this, "pk_...", consent)
+        // Direct Google Play Billing without RevenueCat only: initialize the reinstall cutoff once at launch.
+        // PlayPurchaseReporter.recordFirstRun(this)
     }
 }`;
 
 const ANDROID_REPORT_PLAY_PURCHASE = `import android.content.Context
 import com.android.billingclient.api.Purchase
 import dev.attrkit.android.AttriKit
+import java.security.MessageDigest
 
-// Report only completed Play Billing purchases (PURCHASED), once per purchaseToken, persisted in SharedPreferences.
-// Skip subscription_started for plan changes launched with BillingFlowParams.SubscriptionUpdateParams.
-// A free-trial start is trial_started with value 0, NEVER subscription_started (connect RevenueCat for trial conversions).
+// Capture priceMajor and currency from ProductDetails when launching the Play Billing flow
+// (a Play Purchase object omits price, currency and offer phase).
+// Call PlayPurchaseReporter.recordFirstRun(this) once in Application.onCreate (for direct Play Billing apps;
+// omit this whole object when RevenueCat reports purchases) and exclude attrikit.play-purchase-ledger.xml
+// from Android backup/device transfer rules alongside dev.attrkit.sdk.xml.
+// Report only completed Play Billing purchases (PURCHASED) made after first run (prevents reinstall replays),
+// once per hashed purchaseToken, persisted in SharedPreferences AFTER AttriKit.track runs.
+// Skip subscription_started for plan changes (BillingFlowParams.SubscriptionUpdateParams) and backend renewals.
+// A free-trial start is trial_started with value 0, NEVER subscription_started (connect RevenueCat for
+// verified Overview revenue, trial-to-paid conversions, renewals and refunds).
 object PlayPurchaseReporter {
     private const val PREFS = "attrikit.play-purchase-ledger"
+    private const val FIRST_RUN_KEY = "first_run_ms"
+    private const val GRACE_MS = 300_000L
 
+    fun recordFirstRun(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(FIRST_RUN_KEY)) prefs.edit().putLong(FIRST_RUN_KEY, nowMs).apply()
+    }
+
+    private fun tokenDigest(token: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(token.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    @Synchronized
     fun report(
         context: Context,
         purchase: Purchase,
         isFreeTrial: Boolean,
         isPlanChange: Boolean,
+        isRenewal: Boolean,
         isSubscription: Boolean,
-        priceMajor: Double,
+        priceMajor: Double?,
         currency: String,
     ) {
         if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) return
-        val token = purchase.purchaseToken
+        recordFirstRun(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(token, false)) return
-        if (isSubscription && isPlanChange) {
-            prefs.edit().putBoolean(token, true).apply()
+        val firstRunMs = prefs.getLong(FIRST_RUN_KEY, System.currentTimeMillis())
+        if (purchase.purchaseTime < firstRunMs - GRACE_MS) return
+        val key = "sent:" + tokenDigest(purchase.purchaseToken)
+        // Migrate legacy raw-token entries written by earlier app versions before checking or tracking.
+        val legacyRawKey = purchase.purchaseToken
+        val legacyPrefixedKey = "sent:" + purchase.purchaseToken
+        if (prefs.getBoolean(key, false) || prefs.getBoolean(legacyRawKey, false) || prefs.getBoolean(legacyPrefixedKey, false)) {
+            if (!prefs.getBoolean(key, false)) {
+                prefs.edit().putBoolean(key, true).remove(legacyRawKey).remove(legacyPrefixedKey).apply()
+            }
+            return
+        }
+        if (isSubscription && (isPlanChange || isRenewal)) {
+            prefs.edit().putBoolean(key, true).apply()
             return
         }
         val productId = purchase.products.firstOrNull() ?: return
@@ -390,16 +445,19 @@ object PlayPurchaseReporter {
             else -> "purchase"
         }
         val value = if (isSubscription && isFreeTrial) 0.0 else priceMajor
+        val code = currency.trim().uppercase()
         AttriKit.track(
             eventName,
-            mapOf(
-                "product_id" to productId,
-                "value" to value,
-                "currency" to currency,
-                "currency_code" to currency,
-            ),
+            buildMap {
+                put("product_id", productId)
+                if (value != null && value >= 0.0 && code.isNotEmpty()) {
+                    put("value", value)
+                    put("currency", code)
+                    put("currency_code", code)
+                }
+            },
         )
-        prefs.edit().putBoolean(token, true).apply()
+        prefs.edit().putBoolean(key, true).apply()
     }
 }`;
 
@@ -407,7 +465,7 @@ export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
   platform: "android",
   purpose: "Wire the AttriKit Android SDK (1.5.0) so AttriKit has the most signal to send to Meta, TikTok and Google.",
   requires: "minSdk 21 or later. Core library desugaring (isCoreLibraryDesugaringEnabled = true + com.android.tools:desugar_jdk_libs:2.1.5) is required when minSdk < 26; skip it when minSdk >= 26.",
-  checked_against: "AttriKit Android SDK 1.5.0 (packages/sdk-android) and AttriKit server adapters, 2026-12-02.",
+  checked_against: "AttriKit Android SDK 1.5.0 (https://github.com/KamyarTaher/attrikit-android) and AttriKit server adapters, 2026-12-10.",
   docs: [
     "https://attrikit.io/en/docs/sdk-android",
     "https://github.com/KamyarTaher/attrikit-android",
@@ -416,8 +474,8 @@ export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
   rules: [
     {
       id: "android-sdk-install",
-      rule: 'Add maven { url = uri("https://jitpack.io") } to repositories in settings.gradle.kts and implementation("com.github.KamyarTaher:attrikit-android:1.5.0") to the app module. If minSdk < 26, enable core library desugaring (isCoreLibraryDesugaringEnabled = true and coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")). The Android SDK has https://attrikit.io built in and needs no endpoint config. Exclude sharedpref dev.attrkit.sdk.xml in backup_rules.xml and data_extraction_rules.xml so restored backups do not reuse an installation id.',
-      why: "The library is distributed on JitPack and uses java.time (API 26+), so minSdk < 26 fails at runtime without desugaring. Excluding dev.attrkit.sdk.xml prevents a restored backup on a new device from reusing an older install id.",
+      rule: 'Add maven { url = uri("https://jitpack.io") } to repositories in settings.gradle.kts and implementation("com.github.KamyarTaher:attrikit-android:1.5.0") to the app module. If minSdk < 26, enable core library desugaring (isCoreLibraryDesugaringEnabled = true and coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")). The Android SDK has https://attrikit.io built in and needs no endpoint config. Exclude sharedpref dev.attrkit.sdk.xml (and attrikit.play-purchase-ledger.xml when using PlayPurchaseReporter with direct Play Billing) in backup_rules.xml and data_extraction_rules.xml so restored backups do not reuse an installation id or restore a stale reinstall cutoff without its deduplication keys.',
+      why: "The library is distributed on JitPack and uses java.time (API 26+), so minSdk < 26 fails at runtime without desugaring. Excluding dev.attrkit.sdk.xml prevents a restored backup on a new device from reusing an older install id, and excluding attrikit.play-purchase-ledger.xml stops a pre-purchase backup from restoring an old first_run_ms without the purchase token digest.",
       basis: "attrikit-android README (Install) and https://attrikit.io/en/docs/sdk-android#install",
     },
     {
@@ -434,10 +492,11 @@ export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
     },
     {
       id: "android-purchases",
-      rule: "If the app uses RevenueCat (connected already, during setup, or later), leave purchases to RevenueCat and call AttriKit.setUserID(Purchases.sharedInstance.appUserID) (and re-call after logIn/logOut). Otherwise report trial_started, subscription_started (once per subscription, never on renewal) and purchase from Google Play Billing with value in major units, currency, currency_code and product_id: report only purchaseState == PURCHASED, once per purchaseToken (persisted); never report subscription_started for a plan change launched with SubscriptionUpdateParams; report a free-trial start as trial_started with value 0, never subscription_started (connect RevenueCat to capture trial-to-paid conversions). Make Play license-tester or test-card purchases only from a test URL install (AttriKit -> Links -> Copy test URL), because Play Billing gives the app no test flag.",
-      why: "Play Billing does not report trial-to-paid conversions client-side, issues a new purchaseToken on plan changes, and exposes no sandbox flag to distinguish license-tester purchases from real revenue.",
+      rule: "If the app uses RevenueCat (connected already, during setup, or later), leave purchases to RevenueCat and call AttriKit.setUserID(Purchases.sharedInstance.appUserID) (and re-call after logIn/logOut). Otherwise report trial_started, subscription_started (once per subscription, never on renewal or backend replacement order) and purchase from Google Play Billing with value in major units, currency, currency_code and product_id captured from ProductDetails at purchase launch: report only purchaseState == PURCHASED after first run, once per hashed purchaseToken (persisted after AttriKit.track); never report subscription_started for a plan change launched with SubscriptionUpdateParams or a renewal; report a free-trial start as trial_started with value 0, never subscription_started. Make Play license-tester or test-card purchases only from a test URL install (AttriKit -> Links -> Copy test URL), because Play Billing gives the app no test flag; if a backend verifies the Play purchase and detects a test purchase, skip live SDK reporting. Note that direct Play Billing SDK events feed Live events and ad networks only and do not populate Overview revenue or ROAS (see sdk-purchase-not-revenue).",
+      why: "Play Billing omits price and currency from the Purchase object, does not report trial-to-paid conversions client-side, issues a new purchaseToken on plan changes, and exposes no sandbox flag to distinguish license-tester purchases from real revenue. Direct Android SDK events also do not write to AttriKit's financial revenue ledger.",
       basis: "Google Play Billing API and https://attrikit.io/en/docs/sdk-android#track",
     },
+    IOS_SDK_INTEGRATION_GUIDE.rules.find((r) => r.id === "sdk-purchase-not-revenue")!,
     {
       id: "android-identity-and-properties",
       rule: "Call AttriKit.setUserID with an opaque user id (no @, <= 256 bytes) and AttriKit.setFunnelIdentity(email = ..., phone = ..., firstName = ..., lastName = ..., dateOfBirth = ..., gender = ..., defaultCountryCode = ...) when the app collects first-party user info. Keep event property keys free of email, e-mail, phone, mobile, address and name, and keep keys <= 64 bytes and string values <= 1024 bytes.",
@@ -451,6 +510,7 @@ export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
       basis: "attrikit-android README (Google EU consent)",
     },
     IOS_SDK_INTEGRATION_GUIDE.rules.find((r) => r.id === "destination-owners")!,
+    IOS_SDK_INTEGRATION_GUIDE.rules.find((r) => r.id === "mixed-platform-destination-owners")!,
     IOS_SDK_INTEGRATION_GUIDE.rules.find((r) => r.id === "meta-objective-and-event")!,
     IOS_SDK_INTEGRATION_GUIDE.rules.find((r) => r.id === "meta-spend-and-api-ops")!,
   ],
@@ -489,8 +549,15 @@ export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
     sdk_owns_everything: OWNERS_ALL_SDK,
     revenuecat_reports_subscriptions: OWNERS_REVENUECAT,
   },
+  post_setup_checks: [
+    "Application.onCreate starts AttriKit with the user's persisted consent state (preserving DENIED/REVOKED across launches) and backup/data-extraction rules exclude dev.attrkit.sdk.xml.",
+    "Every reported Play Billing purchase, subscription_started and trial_started carries product_id, value, currency and currency_code captured from ProductDetails, skips plan changes/renewals/reinstalls, and deduplicates by hashed purchaseToken.",
+    "Revenue expectation is explicit: connect RevenueCat for Android financial ledger revenue (Overview revenue/ROAS, renewals, refunds and trial conversions); without RevenueCat, Android direct Play Billing reports ad-network conversions and Live events only.",
+    "Destination event owners match every app in each connection's app_ids scope (never share a revenuecat-owned iOS connection with a direct Play Billing Android app).",
+    "list_event_deliveries confirms delivery (or expected test suppression), any setup testEventCode is removed via update_integration rotate, and Google Play Data safety matches collected identifiers.",
+  ],
   not_covered: [
-    "Renewals, refunds and trial-to-paid conversions on Play Billing: connect RevenueCat and assign trial, subscription, purchase and refund to revenuecat.",
+    "Financial ledger revenue (Overview revenue/ROAS), renewals, refunds and trial-to-paid conversions on Play Billing: AttriKit currently has no native Google Play RTDN ledger ingestion, so connect RevenueCat and assign trial, subscription, purchase and refund to revenuecat (scoped to RevenueCat-connected app_ids).",
   ],
 };
 
