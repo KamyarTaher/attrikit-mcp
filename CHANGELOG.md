@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0
+
+### Minor Changes
+
+- 8034da1: `set_usage_cap` accepts a cap from 2,000 installs (it was 10,000), and `get_usage_cap` and `set_usage_cap` now say what the cap counts: attributed installs, the only ones AttriKit bills. The field name `monthly_qualified_install_cap` is unchanged.
+
 ## 2.4.0
 
 ### Minor Changes

@@ -600,7 +600,7 @@ export const TOOL_NAMES = [
 
 export type ToolName = (typeof TOOL_NAMES)[number];
 
-export const SERVER_VERSION = "2.4.0";
+export const SERVER_VERSION = "2.5.0";
 // The identity every listing shows. server.json and manifest.json repeat the title and the
 // description, and index.test.ts holds the three equal.
 export const SERVER_NAME = "attrkit";
@@ -850,7 +850,7 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       title: "Get the workspace usage cap",
-      description: "Return the workspace's monthly qualified-install cap, alert email, current billing period and usage. Requires a workspace-scoped read key.",
+      description: "Return the workspace's monthly attributed-install cap, alert email, current billing period and usage. Requires a workspace-scoped read key.",
       inputSchema: {},
     },
     async () => toToolResult(await call("/api/v1/workspace/usage-cap")),
@@ -861,14 +861,14 @@ export function createServer(config: McpConfig, fetchImpl?: typeof fetch): McpSe
     {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       title: "Set the workspace usage cap",
-      description: "Set a monthly qualified-install cap of at least 10,000 and its alert email. Pass null for both values to clear the cap. Requires a workspace-scoped write key.",
+      description: "Set a monthly attributed-install cap of at least 2,000 and its alert email. Pass null for both values to clear the cap. Requires a workspace-scoped write key.",
       inputSchema: {
         monthly_qualified_install_cap: z.number()
           .int()
-          .min(10_000)
+          .min(2_000)
           .max(Number.MAX_SAFE_INTEGER)
           .nullable()
-          .describe("Monthly qualified-install cap, a whole number of at least 10,000, or null to clear the cap (alert_email must then be null too). Once the cap is exceeded, additional install charges stop for the rest of the billing period."),
+          .describe("Monthly attributed-install cap, a whole number of at least 2,000, or null to clear the cap (alert_email must then be null too). Installs above the cap are never billed; collection and delivery keep running, and 7 days after a month first reaches the cap the details of the installs above it are hidden."),
         alert_email: z.string().trim().email().max(320).nullable()
           .describe("Email address for the cap's alerts, at most 320 characters, or null to clear the cap (monthly_qualified_install_cap must then be null too)."),
         idempotency_key: idempotencyKeySchema,

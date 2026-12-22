@@ -37,7 +37,7 @@ export const TOOL_GUIDE = {
     example: {},
   },
   get_usage_cap: {
-    use: "to see how close the workspace is to its monthly qualified-install cap.",
+    use: "to see how close the workspace is to its monthly attributed-install cap.",
     avoid: "changing the cap (set_usage_cap); an app-scoped key cannot read it.",
     example: {},
   },

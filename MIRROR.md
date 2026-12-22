@@ -1,6 +1,6 @@
 # AttriKit MCP source mirror
 
-This repository mirrors the source of `@attrkit/mcp@2.4.0` from `packages/mcp` at monorepo commit `1b573b93517fa4b06b7788366a4299b441596f72`. The published package and the Docker image use the same release. To run it, follow the [client setup instructions](README.md).
+This repository mirrors the source of `@attrkit/mcp@2.5.0` from `packages/mcp` at monorepo commit `f1c80f552a2ceebebf8fdd7b96fedca06b1ae5e6`. The published package and the Docker image use the same release. To run it, follow the [client setup instructions](README.md).
 
 To check the source locally with Bun and Node.js 22 or newer, run:
 
