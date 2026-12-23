@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.1
+
+### Patch Changes
+
+- The integration guides name iOS SDK 2.9.0 and Android SDK 1.6.0. Both fix a mix-up between two people on one device: the second person's user id could be sent with the first person's hashed email, phone, name, date of birth and gender. The guides now say to call `setUserID` before `setFunnelIdentity` at sign-in and `AttriKit.resetUser()` at sign-out. All 43 tools, inputs, scopes and requests are unchanged.
+
 ## 2.5.0
 
 ### Minor Changes

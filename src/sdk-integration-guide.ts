@@ -186,7 +186,7 @@ export const IOS_SDK_INTEGRATION_GUIDE: IosSdkIntegrationGuide = {
   platform: "ios",
   purpose: "Wire the AttriKit iOS SDK so AttriKit has the most signal to send to Meta, TikTok and Google. Each rule is something to send or set, with its reason.",
   requires: "iOS 16 or later, the AttriKit SDK's own minimum (Package.swift), so Transaction.currency, environment and revocationDate need no availability check. Transaction.offer needs iOS 17.2: the trial_started event and the report_a_purchase snippet give the check to use before it.",
-  checked_against: "AttriKit iOS SDK 2.8.0 (Sources/AttriKitCore, AttriKitTracking, AttriKitSuperwall) and the AttriKit server adapters, 2026-12-03. A rule whose basis says StoreKit is Apple platform behaviour that AttriKit does not check.",
+  checked_against: "AttriKit iOS SDK 2.9.0 (Sources/AttriKitCore, AttriKitTracking, AttriKitSuperwall) and the AttriKit server adapters, 2026-12-22. A rule whose basis says StoreKit is Apple platform behaviour that AttriKit does not check.",
   docs: [
     "https://attrikit.io/en/docs/sdk-ios",
     "https://github.com/KamyarTaher/attrikit-ios (README: App Tracking Transparency, What your app must declare)",
@@ -262,8 +262,8 @@ export const IOS_SDK_INTEGRATION_GUIDE: IosSdkIntegrationGuide = {
     },
     {
       id: "identity",
-      rule: "Call AttriKit.setUserID with the app's own opaque user id as soon as it has one: with RevenueCat, AttriKit.setUserID(Purchases.shared.appUserID) (never overwrite it with a separate UUID); with Apple App Store Server Notifications v2 without RevenueCat, pass either AttriKit.installID() or your app's stable user UUID as appAccountToken on product.purchase() and, when using your own UUID, call AttriKit.setUserID with that UUID at launch (setUserID enqueues asynchronously, so calling it at launch gives the join time to reach the server before any purchase). Call AttriKit.setFunnelIdentity(email:phone:) each time the app learns the user's email or phone (sign-up, log-in, checkout), after start as well.",
-      why: "The user id is the join key: a RevenueCat webhook whose app_user_id equals it, or an Apple Server Notification v2 whose appAccountToken equals it, is joined to the install, and send_server_event and lookup_customer_attribution find the install by it (404 customer_user_not_found without it). If a purchase finishes before setUserID runs, Apple's immediate notification waits as unmatched store revenue until the app identifies. An id holding @ is refused, so never pass an email. The SDK hashes the email and phone and sends the hashes to the server, a later identify after start; Meta and TikTok match on them. Setting a funnel identity adds the Email Address and Phone Number rows to the app's App Privacy answers.",
+      rule: "Call AttriKit.setUserID with the app's own opaque user id as soon as it has one: with RevenueCat, AttriKit.setUserID(Purchases.shared.appUserID) (never overwrite it with a separate UUID); with Apple App Store Server Notifications v2 without RevenueCat, pass either AttriKit.installID() or your app's stable user UUID as appAccountToken on product.purchase() and, when using your own UUID, call AttriKit.setUserID with that UUID at launch (setUserID enqueues asynchronously, so calling it at launch gives the join time to reach the server before any purchase). Call AttriKit.setFunnelIdentity(email:phone:) each time the app learns the user's email or phone (sign-up, log-in, checkout), after start as well. When someone signs in, call setUserID first and setFunnelIdentity after it; when they sign out, call AttriKit.resetUser(). Give each person one stable id, and never pass an id of your own for a guest.",
+      why: "The user id is the join key: a RevenueCat webhook whose app_user_id equals it, or an Apple Server Notification v2 whose appAccountToken equals it, is joined to the install, and send_server_event and lookup_customer_attribution find the install by it (404 customer_user_not_found without it). If a purchase finishes before setUserID runs, Apple's immediate notification waits as unmatched store revenue until the app identifies. An id holding @ is refused, so never pass an email. The SDK hashes the email and phone and sends the hashes to the server, a later identify after start; Meta and TikTok match on them. The values belong to the user id they were set with, and another user's id drops them. Once two different ids have been set on one phone, AttriKit sends none of these values for that phone, because it cannot tell whose they are; RevenueCat's anonymous ids do not count. Setting a funnel identity adds the Email Address and Phone Number rows to the app's App Privacy answers.",
       basis: "attrikit-ios README (Custom events, user identity and attribution results; first-party funnel identity; What your app must declare); attrikit-ios Sources/AttriKitCore/AttriKit.swift setUserID and setFunnelIdentity; send_server_event and lookup_customer_attribution of this server",
     },
     {
@@ -364,7 +364,7 @@ import dev.attrkit.core.ConsentState
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        // Optional calls held until start: setUserID, setFunnelIdentity, setGoogleConsent, setTcfDataCollectionEnabled.
+        // Optional calls held until start: setUserID, setFunnelIdentity, resetUser, setGoogleConsent, setTcfDataCollectionEnabled.
         // Call AttriKit.start once before any track or setConsent call (those are dropped before start).
         // Carry the user's saved measurement refusal through startup: start() overwrites stored consent and begins measurement.
         // REVOKED: withdrew previously granted measurement (rotates epoch); DENIED: declined at the first prompt.
@@ -463,9 +463,9 @@ object PlayPurchaseReporter {
 
 export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
   platform: "android",
-  purpose: "Wire the AttriKit Android SDK (1.5.0) so AttriKit has the most signal to send to Meta, TikTok and Google.",
+  purpose: "Wire the AttriKit Android SDK (1.6.0) so AttriKit has the most signal to send to Meta, TikTok and Google.",
   requires: "minSdk 21 or later. Core library desugaring (isCoreLibraryDesugaringEnabled = true + com.android.tools:desugar_jdk_libs:2.1.5) is required when minSdk < 26; skip it when minSdk >= 26.",
-  checked_against: "AttriKit Android SDK 1.5.0 (https://github.com/KamyarTaher/attrikit-android) and AttriKit server adapters, 2026-12-10.",
+  checked_against: "AttriKit Android SDK 1.6.0 (https://github.com/KamyarTaher/attrikit-android) and AttriKit server adapters, 2026-12-22.",
   docs: [
     "https://attrikit.io/en/docs/sdk-android",
     "https://github.com/KamyarTaher/attrikit-android",
@@ -474,13 +474,13 @@ export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
   rules: [
     {
       id: "android-sdk-install",
-      rule: 'Add maven { url = uri("https://jitpack.io") } to repositories in settings.gradle.kts and implementation("com.github.KamyarTaher:attrikit-android:1.5.0") to the app module. If minSdk < 26, enable core library desugaring (isCoreLibraryDesugaringEnabled = true and coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")). The Android SDK has https://attrikit.io built in and needs no endpoint config. Exclude sharedpref dev.attrkit.sdk.xml (and attrikit.play-purchase-ledger.xml when using PlayPurchaseReporter with direct Play Billing) in backup_rules.xml and data_extraction_rules.xml so restored backups do not reuse an installation id or restore a stale reinstall cutoff without its deduplication keys.',
+      rule: 'Add maven { url = uri("https://jitpack.io") } to repositories in settings.gradle.kts and implementation("com.github.KamyarTaher:attrikit-android:1.6.0") to the app module. If minSdk < 26, enable core library desugaring (isCoreLibraryDesugaringEnabled = true and coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")). The Android SDK has https://attrikit.io built in and needs no endpoint config. Exclude sharedpref dev.attrkit.sdk.xml (and attrikit.play-purchase-ledger.xml when using PlayPurchaseReporter with direct Play Billing) in backup_rules.xml and data_extraction_rules.xml so restored backups do not reuse an installation id or restore a stale reinstall cutoff without its deduplication keys.',
       why: "The library is distributed on JitPack and uses java.time (API 26+), so minSdk < 26 fails at runtime without desugaring. Excluding dev.attrkit.sdk.xml prevents a restored backup on a new device from reusing an older install id, and excluding attrikit.play-purchase-ledger.xml stops a pre-purchase backup from restoring an old first_run_ms without the purchase token digest.",
       basis: "attrikit-android README (Install) and https://attrikit.io/en/docs/sdk-android#install",
     },
     {
       id: "android-start",
-      rule: "Call AttriKit.start(this, \"<publishable key>\", consent) once in Application.onCreate, before any track or setConsent call. For a user who refused AttriKit measurement in your app, pass the refusal on every launch: ConsentState.DENIED if they declined at your first prompt, ConsentState.REVOKED if they withdrew measurement they had granted earlier (REVOKED also rotates the install epoch). Otherwise pass ConsentState.TRACKING_GRANTED if your app's own consent allows the advertising id, and ConsentState.MEASUREMENT_GRANTED if it does not. track and setConsent before start are dropped; setUserID, setFunnelIdentity, setGoogleConsent and setTcfDataCollectionEnabled may be called before start.",
+      rule: "Call AttriKit.start(this, \"<publishable key>\", consent) once in Application.onCreate, before any track or setConsent call. For a user who refused AttriKit measurement in your app, pass the refusal on every launch: ConsentState.DENIED if they declined at your first prompt, ConsentState.REVOKED if they withdrew measurement they had granted earlier (REVOKED also rotates the install epoch). Otherwise pass ConsentState.TRACKING_GRANTED if your app's own consent allows the advertising id, and ConsentState.MEASUREMENT_GRANTED if it does not. track and setConsent before start are dropped; setUserID, setFunnelIdentity, resetUser, setGoogleConsent and setTcfDataCollectionEnabled may be called before start.",
       why: "First open runs at start, and start overwrites the SDK's stored consent and calls beginMeasurement(): passing MEASUREMENT_GRANTED for a user who previously refused measurement restarts measurement on the next launch. track and setConsent before start are dropped without buffering.",
       basis: "attrikit-android README (Start; Consent) and https://attrikit.io/en/docs/sdk-android#start",
     },
@@ -499,8 +499,8 @@ export const ANDROID_SDK_INTEGRATION_GUIDE: AndroidSdkIntegrationGuide = {
     IOS_SDK_INTEGRATION_GUIDE.rules.find((r) => r.id === "sdk-purchase-not-revenue")!,
     {
       id: "android-identity-and-properties",
-      rule: "Call AttriKit.setUserID with an opaque user id (no @, <= 256 bytes) and AttriKit.setFunnelIdentity(email = ..., phone = ..., firstName = ..., lastName = ..., dateOfBirth = ..., gender = ..., defaultCountryCode = ...) when the app collects first-party user info. Keep event property keys free of email, e-mail, phone, mobile, address and name, and keep keys <= 64 bytes and string values <= 1024 bytes.",
-      why: "The SDK drops the entire event when a property key contains banned PII substrings or a value looks like an email/phone.",
+      rule: "Call AttriKit.setUserID with an opaque user id (no @, <= 256 bytes) and AttriKit.setFunnelIdentity(email = ..., phone = ..., firstName = ..., lastName = ..., dateOfBirth = ..., gender = ..., defaultCountryCode = ...) when the app collects first-party user info. When someone signs in, call setUserID first and setFunnelIdentity after it; when they sign out, call AttriKit.resetUser(). Give each person one stable id, and never pass an id of your own for a guest. Keep event property keys free of email, e-mail, phone, mobile, address and name, and keep keys <= 64 bytes and string values <= 1024 bytes.",
+      why: "The values given to setFunnelIdentity belong to the user id they were set with, and once two different ids have been set on one phone AttriKit sends none of them for that phone; RevenueCat's anonymous ids do not count. The SDK drops the entire event when a property key contains banned PII substrings or a value looks like an email/phone.",
       basis: "attrikit-android README (Track events; Link your user id)",
     },
     {

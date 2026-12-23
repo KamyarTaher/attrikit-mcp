@@ -600,7 +600,7 @@ export const TOOL_NAMES = [
 
 export type ToolName = (typeof TOOL_NAMES)[number];
 
-export const SERVER_VERSION = "2.5.0";
+export const SERVER_VERSION = "2.5.1";
 // The identity every listing shows. server.json and manifest.json repeat the title and the
 // description, and index.test.ts holds the three equal.
 export const SERVER_NAME = "attrkit";
